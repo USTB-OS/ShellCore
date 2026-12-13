@@ -14,7 +14,7 @@ pub fn sys_readlinkat(_dirfd: isize, _path: *const u8, _buf: *mut u8, _len: usiz
     }
     // 路径获取
     let mm = current_user_mm();
-    let path_str = match try_translated_str_with_limit(&mm, _path, PATH_MAX_LEN) {
+    let path_str = match read_user_string(&mm, _path, PATH_MAX_LEN) {
         Ok(path) => path,
         Err(UserCStringError::TooLong) => return ENAMETOOLONG.as_isize(),
         Err(UserCStringError::Invalid) => return EFAULT.as_isize(),
@@ -69,7 +69,7 @@ pub fn sys_readlinkat(_dirfd: isize, _path: *const u8, _buf: *mut u8, _len: usiz
     if copy_len == 0 {
         return 0;
     }
-    let Some(mut user_buf) = crate::mm::translated_user_buffer_mut(&mm, _buf, copy_len) else {
+    let Ok(mut user_buf) = crate::mm::pin_user_writable(&mm, _buf, copy_len) else {
         return EFAULT.as_isize();
     };
     let mut copied = 0usize;

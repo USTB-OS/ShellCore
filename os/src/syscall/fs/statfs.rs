@@ -2,7 +2,7 @@ use super::*;
 
 pub fn sys_statfs(path: *const u8, buf: *mut Statfs) -> isize {
     let mm = current_user_mm();
-    let path_str = match try_translated_str_with_limit(&mm, path, PATH_MAX_LEN) {
+    let path_str = match read_user_string(&mm, path, PATH_MAX_LEN) {
         Ok(path) => path,
         Err(UserCStringError::TooLong) => return ENAMETOOLONG.as_isize(),
         Err(UserCStringError::Invalid) => return EFAULT.as_isize(),
@@ -35,7 +35,7 @@ pub fn sys_statfs(path: *const u8, buf: *mut Statfs) -> isize {
     let stat = target_dentry.inode.statfs();
 
     // 3. 将真实数据写入用户空间
-    if !try_translated_write(&mm, buf, stat) {
+    if write_user(&mm, buf, stat).is_err() {
         return EFAULT.as_isize();
     }
 

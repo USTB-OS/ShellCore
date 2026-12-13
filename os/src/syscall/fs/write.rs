@@ -5,9 +5,10 @@ pub fn sys_write(fd: usize, buf: *const u8, len: usize) -> isize {
     // write(2) copies bytes from user space into the kernel/file.  The user
     // buffer only needs to be readable; requiring write permission rejects
     // valid string literals and other read-only mappings with EFAULT.
-    if !prepare_user_read(&mm, buf as usize, len) {
+    let Ok(user_buffer) = crate::mm::pin_user_readable(&mm, buf, len) else {
         return EFAULT.as_isize();
-    }
+    };
+
     let task = current_task().unwrap();
     let files = current_files();
     let inner = files.exclusive_access();
@@ -44,11 +45,6 @@ pub fn sys_write(fd: usize, buf: *const u8, len: usize) -> isize {
     if (status & (O_NONBLOCK | O_NDELAY)) != 0 && !file.ready_to_write() {
         return EAGAIN.as_isize();
     }
-    let nonblock = (status & (O_NONBLOCK | O_NDELAY)) != 0;
-    let Some(user_buffer) = crate::mm::translated_user_buffer(&mm, buf, len) else {
-        return EFAULT.as_isize();
-    };
-
     let ax = if nonblock {
         match file.write_nonblock(user_buffer) {
             Ok(written) => written as isize,

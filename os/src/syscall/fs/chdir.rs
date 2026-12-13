@@ -2,9 +2,9 @@ use super::*;
 
 pub fn sys_chdir(path: *const u8) -> isize {
     let mm = current_user_mm();
-    let path_str = try_translated_str(&mm, path);
+    let path_str = read_user_string(&mm, path, USER_STRING_MAX_LEN);
 
-    let path_str = if let Some(path_str) = path_str {
+    let path_str = if let Ok(path_str) = path_str {
         if path_str.len() > 255 {
             return ENAMETOOLONG.as_isize();
         }

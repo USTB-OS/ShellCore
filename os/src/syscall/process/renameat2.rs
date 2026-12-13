@@ -16,14 +16,14 @@ pub fn sys_renameat2(
     let mm = current_user_mm();
 
     let old_path = normalize_leading_dot_path(
-        if let Some(s) = try_translated_str(&mm, oldpath_ptr as *const u8) {
+        if let Ok(s) = read_user_string(&mm, oldpath_ptr as *const u8, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();
         },
     );
     let new_path = normalize_leading_dot_path(
-        if let Some(s) = try_translated_str(&mm, newpath_ptr as *const u8) {
+        if let Ok(s) = read_user_string(&mm, newpath_ptr as *const u8, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();

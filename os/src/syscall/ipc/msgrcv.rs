@@ -27,13 +27,13 @@ pub fn sys_msgrcv(msqid: usize, msgp: usize, msgsz: usize, msgtyp: isize, msgflg
                 let copy_len = core::cmp::min(msgsz, actual_len);
 
                 // 写入消息类型
-                if !try_translated_write(&mm, msgp as *mut usize, msg.mtype) {
+                if write_user(&mm, msgp as *mut usize, msg.mtype).is_err() {
                     return EFAULT.as_isize();
                 }
 
                 // 写入消息内容
                 if copy_len > 0 {
-                    let Some(mut mtext_buf) = translated_user_buffer_mut(
+                    let Ok(mut mtext_buf) = pin_user_writable(
                         &mm,
                         (msgp + core::mem::size_of::<usize>()) as *mut u8,
                         copy_len,

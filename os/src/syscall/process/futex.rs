@@ -30,7 +30,7 @@ pub fn sys_futex(
             if cmd == FUTEX_WAIT_BITSET && val3 == 0 {
                 return EINVAL.as_isize();
             }
-            let Some(current_val) = try_translated_read(&mm, uaddr) else {
+            let Ok(current_val) = read_user(&mm, uaddr) else {
                 return EFAULT.as_isize();
             };
 
@@ -54,7 +54,7 @@ pub fn sys_futex(
             }
             //当需要实时阻塞时，先检查是否有信号到来，如果有则返回EINTR，如果没有则进入睡眠等待被唤醒或者超时
             let deadline_us = if !timeout.is_null() {
-                let Some(timeout_val) = try_translated_read(&mm, timeout) else {
+                let Ok(timeout_val) = read_user(&mm, timeout) else {
                     return EFAULT.as_isize();
                 };
                 if timeout_val.tv_nsec >= 1_000_000_000 {
@@ -114,7 +114,7 @@ pub fn sys_futex(
             let deadline_ns = deadline_us.map(|deadline_us| deadline_us.saturating_mul(1_000));
             let Some((waiter, queue)) =
                 block_current_on_futex_if(key, wait_bitset, deadline_ns, || {
-                    rechecked_value = try_translated_read(&mm, uaddr);
+                    rechecked_value = read_user(&mm, uaddr).ok();
                     rechecked_value == Some(val)
                 })
             else {
@@ -238,7 +238,7 @@ pub fn sys_futex(
             }
 
             let comparison_word = if cmd == FUTEX_CMP_REQUEUE {
-                let Some(word) = try_translated_read(&mm, uaddr as *const i32) else {
+                let Ok(word) = read_user(&mm, uaddr as *const i32) else {
                     return EFAULT.as_isize();
                 };
                 Some(word)

@@ -29,7 +29,7 @@ pub fn sys_rt_sigaction(
     // 把旧的信号处理行为写进用户空间
     if !old_action.is_null() {
         let prev_action = signal_hand.exclusive_access().action(table_idx);
-        if !try_translated_write(&mm, old_action, prev_action) {
+        if write_user(&mm, old_action, prev_action).is_err() {
             return EFAULT.as_isize();
         }
     }
@@ -41,7 +41,7 @@ pub fn sys_rt_sigaction(
 
     // 修改tcb的信号处理行为
     let new_action = {
-        if let Some(act) = try_translated_read(&mm, action) {
+        if let Ok(act) = read_user(&mm, action) {
             act
         } else {
             return EFAULT.as_isize();

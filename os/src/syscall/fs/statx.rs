@@ -16,7 +16,7 @@ pub fn sys_statx(dirfd: isize, path: *const u8, flags: u32, mask: u32, st: *mut 
     let path_str = if path.is_null() && (flags & AT_EMPTY_PATH) != 0 {
         String::new()
     } else {
-        match try_translated_str_with_limit(&mm, path, PATH_MAX_LEN) {
+        match read_user_string(&mm, path, PATH_MAX_LEN) {
             Ok(path) => path,
             Err(UserCStringError::TooLong) => return ENAMETOOLONG.as_isize(),
             Err(UserCStringError::Invalid) => return EFAULT.as_isize(),
@@ -70,7 +70,7 @@ pub fn sys_statx(dirfd: isize, path: *const u8, flags: u32, mask: u32, st: *mut 
             statx_data.stx_mtime.tv_sec = msec;
             statx_data.stx_mtime.tv_nsec = mnsec as u32;
         }
-        if !try_translated_write(&mm, st, statx_data) {
+        if write_user(&mm, st, statx_data).is_err() {
             return EFAULT.as_isize();
         }
         return 0;
@@ -124,7 +124,7 @@ pub fn sys_statx(dirfd: isize, path: *const u8, flags: u32, mask: u32, st: *mut 
                 stat.stx_mtime.tv_nsec = mnsec as u32;
             }
 
-            if !try_translated_write(&mm, st, stat) {
+            if write_user(&mm, st, stat).is_err() {
                 return EFAULT.as_isize();
             }
             0

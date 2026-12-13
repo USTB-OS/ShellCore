@@ -24,7 +24,7 @@ pub fn sys_clock_nanosleep(
 
     let mm = current_user_mm();
     let req_val = {
-        if let Some(ts) = try_translated_read(&mm, request) {
+        if let Ok(ts) = read_user(&mm, request) {
             ts
         } else {
             return EFAULT.as_isize();

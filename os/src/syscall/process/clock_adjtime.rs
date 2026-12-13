@@ -9,7 +9,7 @@ pub fn sys_clock_adjtime(which_clock: i32, tp: *mut Timex) -> isize {
     }
 
     let mm = current_user_mm();
-    let Some(mut tx) = try_translated_read(&mm, tp as *const Timex) else {
+    let Ok(mut tx) = read_user(&mm, tp as *const Timex) else {
         return EFAULT.as_isize();
     };
 
@@ -111,7 +111,7 @@ pub fn sys_clock_adjtime(which_clock: i32, tp: *mut Timex) -> isize {
     tx.stbcnt = 0;
     tx.tai = state.tai;
 
-    if !try_translated_write(&mm, tp, tx) {
+    if write_user(&mm, tp, tx).is_err() {
         return EFAULT.as_isize();
     }
 

@@ -8,7 +8,7 @@ pub fn sys_unlinkat(dirfd: isize, path: *const u8, flags: usize) -> isize {
     }
     let mm = current_user_mm();
     let path_str = {
-        if let Some(s) = try_translated_str(&mm, path) {
+        if let Ok(s) = read_user_string(&mm, path, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();

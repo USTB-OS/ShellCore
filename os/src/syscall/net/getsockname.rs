@@ -13,7 +13,7 @@ pub fn sys_getsockname(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
     drop(inner);
     let mut user_len = unsafe {
-        if let Some(ul) = try_translated_read(&mm, addrlen) {
+        if let Ok(ul) = read_user(&mm, addrlen) {
             ul
         } else {
             return EFAULT.as_isize();
@@ -62,16 +62,16 @@ pub fn sys_getsockname(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         sockaddr_bytes[4..8].copy_from_slice(&ip);
 
         unsafe {
-            if let Some(user_len) = try_translated_read(&mm, addrlen) {
+            if let Ok(user_len) = read_user(&mm, addrlen) {
                 let copy_len = (user_len as usize).min(16);
                 let mut current_addr = addr as usize;
                 for i in 0..copy_len {
-                    if !try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]) {
+                    if write_user(&mm, current_addr as *mut u8, sockaddr_bytes[i]).is_err() {
                         return EFAULT.as_isize();
                     }
                     current_addr += 1;
                 }
-                if !try_translated_write(&mm, addrlen, 16u32) {
+                if write_user(&mm, addrlen, 16u32).is_err() {
                     return EFAULT.as_isize();
                 }
             } else {
@@ -90,14 +90,14 @@ pub fn sys_getsockname(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         let mut current_addr = addr as usize;
         for i in 0..copy_len {
             unsafe {
-                if !try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]) {
+                if write_user(&mm, current_addr as *mut u8, sockaddr_bytes[i]).is_err() {
                     return crate::syscall::errno::Errno::EFAULT.as_isize();
                 }
             }
             current_addr += 1;
         }
         unsafe {
-            if !try_translated_write(&mm, addrlen, 12u32) {
+            if write_user(&mm, addrlen, 12u32).is_err() {
                 return crate::syscall::errno::Errno::EFAULT.as_isize();
             }
         }
@@ -112,7 +112,7 @@ pub fn sys_getsockname(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         let mut current_addr = addr as usize;
         for i in 0..copy_len {
             unsafe {
-                if !try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]) {
+                if write_user(&mm, current_addr as *mut u8, sockaddr_bytes[i]).is_err() {
                     return crate::syscall::errno::Errno::EFAULT.as_isize();
                 }
             }
@@ -120,7 +120,7 @@ pub fn sys_getsockname(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         }
 
         unsafe {
-            if !try_translated_write(&mm, addrlen, copy_len as u32) {
+            if write_user(&mm, addrlen, copy_len as u32).is_err() {
                 return crate::syscall::errno::Errno::EFAULT.as_isize();
             }
         }

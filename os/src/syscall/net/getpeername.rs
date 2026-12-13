@@ -15,7 +15,7 @@ pub fn sys_getpeername(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
 
     // 读取用户态传入的地址长度限制
     let mut user_len = unsafe {
-        if let Some(ul) = try_translated_read(&mm, addrlen) {
+        if let Ok(ul) = read_user(&mm, addrlen) {
             ul
         } else {
             return EFAULT.as_isize();
@@ -51,13 +51,13 @@ pub fn sys_getpeername(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
             let copy_len = (user_len as usize).min(16);
             let mut current_addr = addr as usize;
             for i in 0..copy_len {
-                if !try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]) {
+                if write_user(&mm, current_addr as *mut u8, sockaddr_bytes[i]).is_err() {
                     return EFAULT.as_isize();
                 }
                 current_addr += 1;
             }
             // 按照 POSIX 标准，必须回写实际的套接字地址长度（16 字节）
-            if !try_translated_write(&mm, addrlen, 16u32) {
+            if write_user(&mm, addrlen, 16u32).is_err() {
                 return EFAULT.as_isize();
             }
         }
@@ -85,13 +85,13 @@ pub fn sys_getpeername(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
                 let copy_len = (user_len as usize).min(16);
                 let mut current_addr = addr as usize;
                 for i in 0..copy_len {
-                    if !try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]) {
+                    if write_user(&mm, current_addr as *mut u8, sockaddr_bytes[i]).is_err() {
                         return crate::syscall::errno::Errno::EFAULT.as_isize();
                     }
                     current_addr += 1;
                 }
                 // 回写实际的套接字地址长度
-                if !try_translated_write(&mm, addrlen, 16u32) {
+                if write_user(&mm, addrlen, 16u32).is_err() {
                     return crate::syscall::errno::Errno::EFAULT.as_isize();
                 }
             }

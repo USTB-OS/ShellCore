@@ -9,14 +9,14 @@ pub fn sys_clock_getres(clock_id: usize, tp: *mut TimeSpec) -> isize {
         return 0;
     }
     let mm = current_user_mm();
-    if !try_translated_write(
+    if write_user(
         &mm,
         tp,
         TimeSpec {
             tv_sec: 0,
             tv_nsec: 1,
         },
-    ) {
+    ).is_err() {
         return EFAULT.as_isize();
     }
     0

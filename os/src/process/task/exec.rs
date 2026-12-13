@@ -6,7 +6,7 @@ use crate::arch::trap::{trap_handler, TrapContext};
 #[cfg(target_arch = "riscv64")]
 use crate::drivers::net::EthernetDevice;
 use crate::fs::{open_file, File, OpenFlags};
-use crate::mm::{translated_write, MemorySet, KERNEL_SPACE};
+use crate::mm::{pin_user_writable, write_user, MemorySet, KERNEL_SPACE};
 use crate::process::registry::{tid2task, TID2TCB};
 use crate::process::scheduler::runqueue::wake_up_task;
 use crate::process::signal::{inner_has_pending_sigkill, SigHand, Signal, SignalFlags, Sigpending};
@@ -381,40 +381,37 @@ impl TaskStruct {
             (inner.thread.trap_ctx, inner.thread.trap_ctx)
         };
 
-        let mut argv_ptrs = Vec::with_capacity(args.len());
-        let arg_size = args.iter().map(|arg| arg.len() + 1).sum::<usize>();
-        if arg_size != 0 {
-            prepare_stack_pages(&mut memory_set, user_sp - arg_size, user_sp);
-        }
-        for arg in &args {
-            user_sp -= arg.len() + 1;
-            for (offset, byte) in arg.as_bytes().iter().enumerate() {
-                translated_write(&memory_set, (user_sp + offset) as *mut u8, *byte);
+        fn push_strings(
+            mm: &mut MemorySet,
+            sp: &mut usize,
+            strings: &[String],
+        ) -> Result<Vec<usize>, isize> {
+            let size = strings.iter().map(|s| s.len() + 1).sum::<usize>();
+            if size != 0 {
+                prepare_stack_pages(mm, *sp - size, *sp);
             }
-            translated_write(&memory_set, (user_sp + arg.len()) as *mut u8, 0);
-            argv_ptrs.push(user_sp);
+            let mut ptrs = Vec::with_capacity(strings.len());
+            for s in strings {
+                *sp -= s.len() + 1;
+                let mut dst = pin_user_writable(mm, *sp as *mut u8, s.len() + 1)
+                    .map_err(|e| e.as_isize())?;
+                dst.write(s.as_bytes());
+                let nul = dst.buffers.last_mut().and_then(|segment| segment.last_mut())
+                    .ok_or(Errno::EFAULT.as_isize())?;
+                *nul = 0;
+                ptrs.push(*sp);
+            }
+            Ok(ptrs)
         }
 
-        let mut envp_ptrs = Vec::with_capacity(envs.len());
-        let env_size = envs.iter().map(|env| env.len() + 1).sum::<usize>();
-        if env_size != 0 {
-            prepare_stack_pages(&mut memory_set, user_sp - env_size, user_sp);
-        }
-        for env in &envs {
-            user_sp -= env.len() + 1;
-            for (offset, byte) in env.as_bytes().iter().enumerate() {
-                translated_write(&memory_set, (user_sp + offset) as *mut u8, *byte);
-            }
-            translated_write(&memory_set, (user_sp + env.len()) as *mut u8, 0);
-            envp_ptrs.push(user_sp);
-        }
+        let argv_ptrs = push_strings(&mut memory_set, &mut user_sp, &args)?;
+        let envp_ptrs = push_strings(&mut memory_set, &mut user_sp, &envs)?;
 
         user_sp -= 16;
         prepare_stack_pages(&mut memory_set, user_sp, user_sp + 16);
         let random_at = user_sp;
-        for offset in 0..16 {
-            translated_write(&memory_set, (random_at + offset) as *mut u8, 0x23);
-        }
+        write_user(&memory_set, random_at as *mut [u8; 16], [0x23; 16])
+            .map_err(|e| e.as_isize())?;
         user_sp -= user_sp % core::mem::size_of::<usize>();
 
         let mut auxv = vec![
@@ -441,27 +438,27 @@ impl TaskStruct {
 
         for (id, value) in auxv.iter().rev() {
             user_sp -= word_size;
-            translated_write(&memory_set, user_sp as *mut usize, *value);
+            write_user(&memory_set, user_sp as *mut usize, *value).map_err(|e| e.as_isize())?;
             user_sp -= word_size;
-            translated_write(&memory_set, user_sp as *mut usize, *id);
+            write_user(&memory_set, user_sp as *mut usize, *id).map_err(|e| e.as_isize())?;
         }
 
         user_sp -= word_size;
-        translated_write(&memory_set, user_sp as *mut usize, 0usize);
+        write_user(&memory_set, user_sp as *mut usize, 0usize).map_err(|e| e.as_isize())?;
         for env_ptr in envp_ptrs.iter().rev() {
             user_sp -= word_size;
-            translated_write(&memory_set, user_sp as *mut usize, *env_ptr);
+            write_user(&memory_set, user_sp as *mut usize, *env_ptr).map_err(|e| e.as_isize())?;
         }
 
         user_sp -= word_size;
-        translated_write(&memory_set, user_sp as *mut usize, 0usize);
+        write_user(&memory_set, user_sp as *mut usize, 0usize).map_err(|e| e.as_isize())?;
         for arg_ptr in argv_ptrs.iter().rev() {
             user_sp -= word_size;
-            translated_write(&memory_set, user_sp as *mut usize, *arg_ptr);
+            write_user(&memory_set, user_sp as *mut usize, *arg_ptr).map_err(|e| e.as_isize())?;
         }
         let argv_base = user_sp;
         user_sp -= word_size;
-        translated_write(&memory_set, user_sp as *mut usize, args.len());
+        write_user(&memory_set, user_sp as *mut usize, args.len()).map_err(|e| e.as_isize())?;
 
         let mut trap_cx = TrapContext::app_init_context(
             final_entry_point,

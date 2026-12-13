@@ -46,7 +46,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
                 c_cc: t.c_cc,
             };
             if argp != 0 {
-                if !try_translated_write(&mm, argp as *mut Termios, termios) {
+                if write_user(&mm, argp as *mut Termios, termios).is_err() {
                     return EFAULT.as_isize();
                 }
                 0 // 成功
@@ -68,7 +68,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
             } else {
                 foreground_pgrp
             };
-            if !try_translated_write(&mm, argp as *mut i32, pgrp) {
+            if write_user(&mm, argp as *mut i32, pgrp).is_err() {
                 return EFAULT.as_isize();
             }
             0
@@ -81,7 +81,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
             if argp == 0 {
                 return EFAULT.as_isize();
             }
-            let Some(new_pgrp) = try_translated_read(&mm, argp as *const i32) else {
+            let Ok(new_pgrp) = read_user(&mm, argp as *const i32) else {
                 return EFAULT.as_isize();
             };
             if new_pgrp <= 0 {
@@ -113,7 +113,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
                 ws_ypixel: 0,
             };
             if argp != 0 {
-                if !try_translated_write(&mm, argp as *mut Winsize, winsize) {
+                if write_user(&mm, argp as *mut Winsize, winsize).is_err() {
                     return EFAULT.as_isize();
                 }
                 0 // 成功
@@ -122,7 +122,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
             }
         }
         FIONBIO => {
-            let Some(nonblocking) = try_translated_read(&mm, argp as *const i32) else {
+            let Ok(nonblocking) = read_user(&mm, argp as *const i32) else {
                 return EFAULT.as_isize();
             };
             const O_NONBLOCK: usize = 0o4000;
@@ -150,7 +150,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
                 tm_isdst: 0,
             };
             if argp != 0 {
-                if !try_translated_write(&mm, argp as *mut RtcTime, rtc_time) {
+                if write_user(&mm, argp as *mut RtcTime, rtc_time).is_err() {
                     return EFAULT.as_isize();
                 }
                 0
@@ -258,7 +258,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
                             lo_encrypt_key: [0; 32],
                             lo_init: [0; 2],
                         };
-                        if !try_translated_write(&mm, argp as *mut LoopInfo64, info) {
+                        if write_user(&mm, argp as *mut LoopInfo64, info).is_err() {
                             return EFAULT.as_isize();
                         }
                         0
@@ -287,7 +287,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
             if let Some(id) = target_id {
                 if let Some((_, size)) = crate::drivers::loopdev::LOOP_DEVICE_MANAGER.get_info(id) {
                     if argp != 0 {
-                        if !try_translated_write(&mm, argp as *mut u64, size as u64) {
+                        if write_user(&mm, argp as *mut u64, size as u64).is_err() {
                             return EFAULT.as_isize();
                         }
                         0
@@ -311,14 +311,14 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
         }
         LOOP_CONFIGURE => {
             let fd = {
-                if let Some(f) = try_translated_read(&mm, argp as *const i32) {
+                if let Ok(f) = read_user(&mm, argp as *const i32) {
                     f
                 } else {
                     return EFAULT.as_isize();
                 }
             };
             let bs = {
-                if let Some(b) = try_translated_read(&mm, (argp + 4) as *const u32) {
+                if let Ok(b) = read_user(&mm, (argp + 4) as *const u32) {
                     b as usize
                 } else {
                     return EFAULT.as_isize();
@@ -341,7 +341,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
             if argp == 0 {
                 return EFAULT.as_isize();
             }
-            if let Some(t) = try_translated_read(&mm, argp as *const Termios) {
+            if let Ok(t) = read_user(&mm, argp as *const Termios) {
                 crate::console::set_termios(crate::console::ConsoleTermios {
                     c_iflag: t.c_iflag,
                     c_oflag: t.c_oflag,
@@ -357,11 +357,13 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
         }
         SIOCGIFFLAGS => {
             // 获取网卡运行状态
-            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+            if let Ok(mut ifr) = read_user::<IfReq>(&mm, argp as *const IfReq) {
                 // 网卡处于 UP (1) 且 RUNNING (0x40) 状态
                 let flags: u16 = 0x1 | 0x40;
                 ifr.ifru_data[0..2].copy_from_slice(&flags.to_ne_bytes());
-                try_translated_write(&mm, argp as *mut IfReq, ifr);
+                if write_user(&mm, argp as *mut IfReq, ifr).is_err() {
+                    return EFAULT.as_isize();
+                }
                 0
             } else {
                 EFAULT.as_isize()
@@ -369,14 +371,16 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
         }
         SIOCGIFADDR => {
             // 获取网卡当前的 IP
-            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+            if let Ok(mut ifr) = read_user::<IfReq>(&mm, argp as *const IfReq) {
                 let iface = crate::net::NET_IFACE.exclusive_access();
                 if let Some(ip) = iface.ip_addrs().first() {
                     let smoltcp::wire::IpAddress::Ipv4(ipv4) = ip.address();
                     ifr.ifru_data[0..2].copy_from_slice(&2u16.to_ne_bytes()); // AF_INET 协议族
                     ifr.ifru_data[2..4].copy_from_slice(&0u16.to_ne_bytes()); // 端口设为 0
                     ifr.ifru_data[4..8].copy_from_slice(&ipv4.0); // 真实的 IPv4 地址
-                    try_translated_write(&mm, argp as *mut IfReq, ifr);
+                    if write_user(&mm, argp as *mut IfReq, ifr).is_err() {
+                        return EFAULT.as_isize();
+                    }
                 }
                 0
             } else {
@@ -384,11 +388,11 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
             }
         }
         SIOCGIFTXQLEN => {
-            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+            if let Ok(mut ifr) = read_user::<IfReq>(&mm, argp as *const IfReq) {
                 let qlen: i32 = 1000;
                 // 将 1000 写入 union 的前 4 个字节
                 ifr.ifru_data[0..4].copy_from_slice(&qlen.to_ne_bytes());
-                if try_translated_write(&mm, argp as *mut IfReq, ifr) {
+                if write_user(&mm, argp as *mut IfReq, ifr).is_ok() {
                     0
                 } else {
                     EFAULT.as_isize()
@@ -399,7 +403,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
         }
         SIOCSIFADDR => {
             // 给 eth0 绑定新 IP！
-            if let Some(ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+            if let Ok(ifr) = read_user::<IfReq>(&mm, argp as *const IfReq) {
                 // 从 ifreq.sockaddr_in 中提取 IPv4 字节流
                 let ip_bytes = &ifr.ifru_data[4..8];
                 let ip = smoltcp::wire::Ipv4Address::new(
@@ -431,13 +435,13 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
             }
         }
         SIOCGIFINDEX => {
-            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+            if let Ok(mut ifr) = read_user::<IfReq>(&mm, argp as *const IfReq) {
                 // 在标准的 struct ifreq 中，ifr_ifindex 和 ifr_hwaddr 属于同一个 union
                 // 占用 ifru_data 的前 4 个字节（是一个 i32 类型的整数）
                 let ifindex: i32 = 1; // 网卡 eth0 的 index 是 1
                 ifr.ifru_data[0..4].copy_from_slice(&ifindex.to_ne_bytes());
 
-                if try_translated_write(&mm, argp as *mut IfReq, ifr) {
+                if write_user(&mm, argp as *mut IfReq, ifr).is_ok() {
                     0 // 成功返回
                 } else {
                     EFAULT.as_isize()

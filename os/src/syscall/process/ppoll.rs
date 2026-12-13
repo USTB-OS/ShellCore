@@ -21,7 +21,7 @@ pub fn sys_ppoll(
 
     let mm = current_user_mm();
     let deadline_ns = if tmo_p != 0 {
-        let Some(timespec) = try_translated_read(&mm, tmo_p as *const TimeSpec) else {
+        let Ok(timespec) = read_user(&mm, tmo_p as *const TimeSpec) else {
             return EFAULT.as_isize();
         };
         if timespec.tv_nsec >= 1_000_000_000 {

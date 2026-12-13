@@ -49,7 +49,7 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
             };
         };
         let iovec: IoVec = {
-            if let Some(io) = try_translated_read(&mm, iov_addr as *const IoVec) {
+            if let Ok(io) = read_user(&mm, iov_addr as *const IoVec) {
                 io
             } else {
                 return if total_written == 0 {
@@ -62,7 +62,7 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
         if iovec.len == 0 {
             continue;
         }
-        if !prepare_user_read(&mm, iovec.base, iovec.len) {
+        if prepare_user_read(&mm, iovec.base, iovec.len).is_err() {
             return if total_written == 0 {
                 EFAULT.as_isize()
             } else {
@@ -86,8 +86,8 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
                     total_written as isize
                 };
             };
-            let Some(user_buffer) =
-                crate::mm::translated_user_buffer(&mm, chunk_base as *const u8, chunk_len)
+            let Ok(user_buffer) =
+                crate::mm::pin_user_readable(&mm, chunk_base as *const u8, chunk_len)
             else {
                 return if total_written == 0 {
                     EFAULT.as_isize()

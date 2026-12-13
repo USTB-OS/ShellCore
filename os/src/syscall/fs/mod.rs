@@ -107,10 +107,10 @@ use crate::fs::{
     open_fifo_file, open_file, parent_path, Dentry, File, OpenFlags, Stat, Statx,
     UserPageFaultInfo, ROOT_DENTRY, S_IFMT,
 };
+use crate::syscall::USER_STRING_MAX_LEN;
 use crate::mm::{
-    prepare_user_read, prepare_user_write, translated_user_buffer, try_translated_read,
-    try_translated_str, try_translated_str_with_limit, try_translated_write, PageSize, UserBuffer,
-    UserCStringError,
+    pin_user_readable, prepare_user_read, prepare_user_write, read_user, read_user_string,
+    write_user, PageSize, UserBuffer, UserCStringError,
 };
 use crate::process::current_user_mm;
 use crate::process::FdFlags;
@@ -161,13 +161,15 @@ const NAME_MAX_LEN: usize = 255;
 /// riscv64 `struct flock` 用户态 ABI：
 /// short l_type; short l_whence; off_t l_start; off_t l_len; pid_t l_pid
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy)]
 struct Flock {
     l_type: i16,
     l_whence: i16,
+    _pad0: u32,
     l_start: i64,
     l_len: i64,
     l_pid: i32,
+    _pad1: u32,
 }
 
 fn current_files() -> Arc<crate::sync::MPSafeCell<crate::process::FileDescriptorTable>> {
@@ -204,7 +206,7 @@ fn current_euid() -> u32 {
     euid
 }
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug, Clone, Copy)]
 pub struct Statfs {
     pub f_type: u64,       // 文件系统类型
     pub f_bsize: u64,      // 最佳传输块大小 (通常 4096)
@@ -226,6 +228,7 @@ fn ensure_fd_slots(files: &mut crate::process::FileDescriptorTable, target_len: 
 
 const AT_FDCWD: isize = -100;
 
+#[derive(zerocopy::FromBytes)]
 #[repr(C)]
 pub struct IoVec {
     pub base: usize, // 指针
@@ -239,7 +242,7 @@ fn posix_file_lock(file: &Arc<dyn File + Send + Sync>, cmd: usize, arg: usize) -
     use crate::fs::{file_locks_conflict, lock_ranges_overlap, FileLock};
 
     let mm = current_user_mm();
-    let Some(mut req) = try_translated_read::<Flock>(&mm, arg as *const Flock) else {
+    let Ok(mut req) = read_user::<Flock>(&mm, arg as *const Flock) else {
         return EFAULT.as_isize();
     };
     if !matches!(req.l_type, F_RDLCK | F_WRLCK | F_UNLCK) {
@@ -290,7 +293,7 @@ fn posix_file_lock(file: &Arc<dyn File + Send + Sync>, cmd: usize, arg: usize) -
                 req.l_pid = 0;
             }
             drop(locks);
-            if try_translated_write(&mm, arg as *mut Flock, req) {
+            if write_user(&mm, arg as *mut Flock, req).is_ok() {
                 0
             } else {
                 EFAULT.as_isize()

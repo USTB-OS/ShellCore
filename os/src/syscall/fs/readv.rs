@@ -24,7 +24,7 @@ pub fn sys_readv(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
         let iov_addr = iov_ptr + i * core::mem::size_of::<IoVec>();
         // 从虚拟地址解引
         let iovec: IoVec = {
-            if let Some(io) = try_translated_read(&mm, iov_addr as *const IoVec) {
+            if let Ok(io) = read_user(&mm, iov_addr as *const IoVec) {
                 io
             } else {
                 return EFAULT.as_isize();
@@ -37,8 +37,8 @@ pub fn sys_readv(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
         const IOV_BUF_MAX: usize = 1024 * 1024; // 1MB
         let iovec_len = iovec.len.min(IOV_BUF_MAX);
         // 写入缓冲区
-        let Some(user_buffer) =
-            crate::mm::translated_user_buffer_mut(&mm, iovec.base as *mut u8, iovec_len)
+        let Ok(user_buffer) =
+            crate::mm::pin_user_writable(&mm, iovec.base as *mut u8, iovec_len)
         else {
             return if total_read == 0 {
                 EFAULT.as_isize()

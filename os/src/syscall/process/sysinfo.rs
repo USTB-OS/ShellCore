@@ -16,12 +16,13 @@ pub fn sys_sysinfo(sysinfo_ptr: usize) -> isize {
         freeswap: 0,
         procs: 2,
         pad: 0,
+        _pad_high: 0,
         totalhigh: 0,
         freehigh: 0,
         mem_unit: 1,
         _pad: 0,
     };
-    if !try_translated_write(&mm, sysinfo_ptr as *mut Sysinfo, sysinfo) {
+    if write_user(&mm, sysinfo_ptr as *mut Sysinfo, sysinfo).is_err() {
         return EFAULT.as_isize();
     }
 

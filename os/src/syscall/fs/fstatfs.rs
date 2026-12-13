@@ -23,7 +23,7 @@ pub fn sys_fstatfs(fd: usize, buf: *mut Statfs) -> isize {
     };
     let stat = dentry.inode.statfs();
     let mm = current_user_mm();
-    if !try_translated_write(&mm, buf, stat) {
+    if write_user(&mm, buf, stat).is_err() {
         return EFAULT.as_isize();
     }
     0

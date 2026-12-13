@@ -178,7 +178,7 @@ pub trait File: Send + Sync {
 
 /// 文件状态结构体 (musl riscv64 `struct stat` ABI)
 #[repr(C)]
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug, Default, Clone, Copy)]
 pub struct Stat {
     /// ID of device containing file
     pub dev: u64,
@@ -220,7 +220,7 @@ pub struct Stat {
     pub __unused: [u32; 2],
 }
 #[repr(C)]
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug, Default, Clone, Copy)]
 pub struct Statx {
     pub stx_mask: u32,
     pub stx_blksize: u32,
@@ -246,7 +246,7 @@ pub struct Statx {
 }
 
 #[repr(C)]
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug, Default, Clone, Copy)]
 pub struct StatxTimestamp {
     pub tv_sec: i64,
     pub tv_nsec: u32,

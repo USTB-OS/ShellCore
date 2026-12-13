@@ -33,8 +33,8 @@ pub fn sys_riscv_hwprobe(
             return EINVAL.as_isize();
         }
     } else if cpus.is_null()
-        || try_translated_read::<u8>(&mm, cpus).is_none()
-        || try_translated_read::<u8>(&mm, unsafe { cpus.add(cpusetsize - 1) }).is_none()
+        || read_user::<u8>(&mm, cpus).is_err()
+        || read_user::<u8>(&mm, unsafe { cpus.add(cpusetsize - 1) }).is_err()
     {
         return EFAULT.as_isize();
     }
@@ -42,11 +42,11 @@ pub fn sys_riscv_hwprobe(
     for index in 0..pair_count {
         let pair_ptr =
             (pairs as usize + index * core::mem::size_of::<RiscvHwprobe>()) as *mut RiscvHwprobe;
-        let Some(mut pair) = try_translated_read(&mm, pair_ptr as *const RiscvHwprobe) else {
+        let Ok(mut pair) = read_user(&mm, pair_ptr as *const RiscvHwprobe) else {
             return EFAULT.as_isize();
         };
         fill_hwprobe_value(&mut pair);
-        if !try_translated_write(&mm, pair_ptr, pair) {
+        if write_user(&mm, pair_ptr, pair).is_err() {
             return EFAULT.as_isize();
         }
     }

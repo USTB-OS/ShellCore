@@ -58,22 +58,22 @@ impl TaskStruct {
 		// CLONE_PARENT_SETTID：内核在父地址空间中向 *ptid 写入子 TID
 		if flags & CLONE_PARENT_SETTID != 0
 			&& (ptid == 0
-				|| !crate::mm::prepare_user_write(
+				|| crate::mm::prepare_user_write(
 					&parent_mm,
 					ptid,
 					core::mem::size_of::<u32>(),
-				))
+				).is_err())
 		{
 			return Errno::EFAULT.as_isize();
 		}
 		// CLONE_CHILD_SETTID / CLONE_CHILD_CLEARTID：内核在子地址空间中写入或清零 *ctid
 		if flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID) != 0
 			&& (ctid == 0
-				|| !crate::mm::prepare_user_write(
+				|| crate::mm::prepare_user_write(
 					&parent_mm,
 					ctid,
 					core::mem::size_of::<u32>(),
-				))
+				).is_err())
 		{
 			return Errno::EFAULT.as_isize();
 		}
@@ -343,7 +343,7 @@ impl TaskStruct {
 		let child_tid = child.gettid() as u32;
 		// CLONE_PARENT_SETTID：向父地址空间的 *ptid 写入子 TID
 		if flags & CLONE_PARENT_SETTID != 0
-			&& !crate::mm::try_translated_write(&parent_mm, ptid as *mut u32, child_tid)
+			&& crate::mm::write_user(&parent_mm, ptid as *mut u32, child_tid).is_err()
 		{
 			return Errno::EFAULT.as_isize();
 		}
@@ -356,7 +356,7 @@ impl TaskStruct {
 			if !child_mm.ensure_writable_user_range(
 				ctid,
 				core::mem::size_of::<u32>(),
-			) || !crate::mm::try_translated_write(&child_mm, ctid as *mut u32, child_tid)
+			) || crate::mm::write_user(&child_mm, ctid as *mut u32, child_tid).is_err()
 			{
 				return Errno::EFAULT.as_isize();
 			}

@@ -66,7 +66,7 @@ impl ShmManager {
 
 
 /// 对应 Linux shmid_ds
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct ShmidDs {
     pub shm_perm: IpcPerm,

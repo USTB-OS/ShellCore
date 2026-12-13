@@ -12,7 +12,7 @@ use crate::timer::{current_realtime_ns, queue_timer_signal, TimeSpec};
 
 /// Linux内核使用的sigevent布局；只保留timer_create需要读取的字段。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::FromBytes, Clone, Copy)]
 pub struct KernelSigEvent {
     /// `sigev_value`：定时器到期时随信号传递给用户态的应用自定义值。
     pub value: usize,
@@ -26,7 +26,7 @@ pub struct KernelSigEvent {
 
 /// `timer_settime`使用的POSIX定时器时间ABI。
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy, Debug)]
 pub struct ITimerSpec {
     /// 定时器到期后的重复周期；为零表示一次性定时器。
     pub it_interval: TimeSpec,

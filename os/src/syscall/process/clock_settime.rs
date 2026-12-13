@@ -9,9 +9,9 @@ pub fn sys_clock_settime(which_clock: i32, tp: *const TimeSpec) -> isize {
     }
 
     let mm = current_user_mm();
-    let timespec = match try_translated_read(&mm, tp) {
-        Some(ts) => ts,
-        None => return EFAULT.as_isize(),
+    let timespec = match read_user(&mm, tp) {
+        Ok(ts) => ts,
+        Err(_) => return EFAULT.as_isize(),
     };
 
     if timespec.tv_nsec >= 1_000_000_000 {

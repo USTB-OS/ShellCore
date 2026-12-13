@@ -12,7 +12,7 @@ pub fn sys_epoll_pwait2(
         None
     } else {
         let mm = current_user_mm();
-        let Some(timeout) = try_translated_read(&mm, timeout_ptr as *const EpollPwait2TimeSpec)
+        let Ok(timeout) = read_user(&mm, timeout_ptr as *const EpollPwait2TimeSpec)
         else {
             return EFAULT.as_isize();
         };

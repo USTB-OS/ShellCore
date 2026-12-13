@@ -15,7 +15,7 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
 
     // 校验 tz 指针
     if _tz != 0 {
-        if !prepare_user_write(&mm, _tz, 8) {
+        if prepare_user_write(&mm, _tz, 8).is_err() {
             return EFAULT.as_isize();
         }
     }
@@ -23,7 +23,7 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     let time_val = TimeVal { sec, usec };
 
     // 校验&写入
-    if !try_translated_write(&mm, ts, time_val) {
+    if write_user(&mm, ts, time_val).is_err() {
         return EFAULT.as_isize();
     }
     0

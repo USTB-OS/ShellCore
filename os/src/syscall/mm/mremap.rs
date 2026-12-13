@@ -96,7 +96,7 @@ pub fn sys_mremap(
 
     let copy_len = old_sz;
     let mm = current_user_mm();
-    let Some(src) = crate::mm::page_table::translated_user_buffer(
+    let Ok(src) = crate::mm::pin_user_readable(
         &mm,
         old_addr as *const u8,
         copy_len,
@@ -104,7 +104,7 @@ pub fn sys_mremap(
         let _ = mmap::do_munmap(new_addr, new_sz);
         return EFAULT.as_isize();
     };
-    let Some(dst) = crate::mm::page_table::translated_user_buffer_mut(
+    let Ok(dst) = crate::mm::pin_user_writable(
         &mm,
         new_addr as *mut u8,
         copy_len,

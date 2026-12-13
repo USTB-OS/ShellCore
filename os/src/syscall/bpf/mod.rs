@@ -18,7 +18,7 @@ use spin::Mutex;
 use crate::{
     auth::{FileMode, PermStat},
     fs::{File, Stat},
-    mm::{translated_read, translated_write, MemorySet},
+    mm::{pin_user_readable, pin_user_writable, read_user, write_user, MemorySet},
     process::{current_user_mm, FdFlags},
     task::current_task,
 };
@@ -56,7 +56,7 @@ const BPF_STACK_SIZE: usize = 512;
 const MAP_VALUE_HANDLE_BASE: u64 = 1 << 63;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::FromBytes, Clone, Copy)]
 struct BpfInsn {
     code: u8,
     regs: u8,
@@ -75,7 +75,7 @@ impl BpfInsn {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::FromBytes, Clone, Copy)]
 struct BpfMapCreateAttr {
     map_type: u32,
     key_size: u32,
@@ -86,7 +86,7 @@ struct BpfMapCreateAttr {
 
 //查询结构体BpfMapElemAttr包含了map_fd（BPF map的文件描述符）、key（要查询的键的地址）、value（存储查询结果的地址）和flags（查询选项）
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::FromBytes, Clone, Copy)]
 struct BpfMapElemAttr {
     map_fd: u32,
     _pad0: u32,
@@ -96,7 +96,7 @@ struct BpfMapElemAttr {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::FromBytes, Clone, Copy)]
 struct BpfProgLoadAttr {
     prog_type: u32,
     insn_cnt: u32,
@@ -418,38 +418,22 @@ impl File for BpfProgFile {
     fn as_any(&self) -> &dyn Any { self }
 }
 
-//读取指定长度的用户空间数据到内核空间，并返回一个Vec<u8>。
-fn read_user_bytes(mm: &MemorySet, ptr: *const u8, len: usize) -> Vec<u8> {
-    let mut data = Vec::with_capacity(len);
-    for offset in 0..len {
-        data.push(translated_read(mm, ptr.wrapping_add(offset)));
-    }
-    data
-}
-// 读取用户空间数据并写回用户空间。
-fn write_user_bytes(mm: &MemorySet, ptr: *mut u8, data: &[u8]) {
-    for (offset, byte) in data.iter().copied().enumerate() {
-        translated_write(mm, ptr.wrapping_add(offset), byte);
-    }
+fn read_user_bytes(mm: &MemorySet, ptr: *const u8, len: usize) -> Result<Vec<u8>, Errno> {
+    let buffer = pin_user_readable(mm, ptr, len)?;
+    let mut data = vec![0; len];
+    buffer.read(&mut data);
+    Ok(data)
 }
 
-fn set_log_buf(mm: &MemorySet, ptr: u64, len: u32, message: &[u8]) {
+fn set_log_buf(mm: &MemorySet, ptr: u64, len: u32, message: &[u8]) -> Result<(), Errno> {
     if ptr == 0 || len == 0 {
-        return;
+        return Ok(());
     }
-    /*println!(
-        "set_log_buf: ptr=0x{:x}, len={}, message_len={}",
-        ptr,
-        len,
-        message.len()
-    );*/
-    let cap = len as usize;
     let message = message.strip_suffix(&[0]).unwrap_or(message);
-    let copy_len = message.len().min(cap.saturating_sub(1));
-    if copy_len > 0 {
-        write_user_bytes(mm, ptr as *mut u8, &message[..copy_len]);
-    }
-    translated_write(mm, (ptr as *mut u8).wrapping_add(copy_len), 0u8);
+    let copy_len = message.len().min(len as usize - 1);
+    let ptr = ptr as *mut u8;
+    pin_user_writable(mm, ptr, copy_len)?.write(&message[..copy_len]);
+    write_user(mm, ptr.wrapping_add(copy_len), 0u8)
 }
 
 fn install_bpf_fd(file: Arc<dyn File + Send + Sync>) -> Result<isize, Errno> {
@@ -590,81 +574,72 @@ fn store_mem_value(
     Ok(())
 }
 
-fn bpf_map_create(mm: &MemorySet, attr: *const u8, size: usize) -> isize {
+fn bpf_map_create(mm: &MemorySet, attr: *const u8, size: usize) -> Result<isize, Errno> {
     if size < size_of::<BpfMapCreateAttr>() {
-        return Errno::EINVAL.as_isize();
+        return Err(Errno::EINVAL);
     }
-    let attr = translated_read(mm, attr as *const BpfMapCreateAttr);
-    match BpfMapFile::new(
+    let attr = read_user(mm, attr as *const BpfMapCreateAttr)?;
+    let map = BpfMapFile::new(
         attr.map_type,
         attr.key_size as usize,
         attr.value_size as usize,
         attr.max_entries as usize,
-    ) {
-        Ok(map) => install_bpf_fd(Arc::new(map)).unwrap_or_else(|errno| errno.as_isize()),
-        Err(errno) => errno.as_isize(),
-    }
+    )?;
+    install_bpf_fd(Arc::new(map))
 }
 
-fn bpf_map_lookup(mm: &MemorySet, attr: *const u8, size: usize) -> isize {
+fn bpf_map_lookup(mm: &MemorySet, attr: *const u8, size: usize) -> Result<isize, Errno> {
     if size < size_of::<BpfMapElemAttr>() {
-        return Errno::EINVAL.as_isize();
+        return Err(Errno::EINVAL);
     }
-    let attr = translated_read(mm, attr as *const BpfMapElemAttr);
-    let Ok(map) = get_bpf_map(attr.map_fd as usize) else {
-        return Errno::EBADF.as_isize();
-    };
-    let key = read_user_bytes(mm, attr.key as *const u8, map.key_size);
+    let attr = read_user(mm, attr as *const BpfMapElemAttr)?;
+    let map = get_bpf_map(attr.map_fd as usize).map_err(|_| Errno::EBADF)?;
+    let key = read_user_bytes(mm, attr.key as *const u8, map.key_size)?;
     match map.lookup_value(&key) {
         Ok(Some(value)) => {
-            write_user_bytes(mm, attr.value as *mut u8, &value);
-            0
+            pin_user_writable(mm, attr.value as *mut u8, value.len())?.write(&value);
+            Ok(0)
         }
-        Ok(None) => Errno::ENOENT.as_isize(),
-        Err(errno) => errno.as_isize(),
+        Ok(None) => Err(Errno::ENOENT),
+        Err(errno) => Err(errno),
     }
 }
 
-fn bpf_map_update(mm: &MemorySet, attr: *const u8, size: usize) -> isize {
+fn bpf_map_update(mm: &MemorySet, attr: *const u8, size: usize) -> Result<isize, Errno> {
     if size < size_of::<BpfMapElemAttr>() {
-        return Errno::EINVAL.as_isize();
+        return Err(Errno::EINVAL);
     }
-    let attr = translated_read(mm, attr as *const BpfMapElemAttr);
-    let Ok(map) = get_bpf_map(attr.map_fd as usize) else {
-        return Errno::EBADF.as_isize();
-    };
-    let key = read_user_bytes(mm, attr.key as *const u8, map.key_size);
-    let value = read_user_bytes(mm, attr.value as *const u8, map.value_size);
-    map.update_value(&key, &value, attr.flags)
-        .map(|_| 0)
-        .unwrap_or_else(|errno| errno.as_isize())
+    let attr = read_user(mm, attr as *const BpfMapElemAttr)?;
+    let map = get_bpf_map(attr.map_fd as usize).map_err(|_| Errno::EBADF)?;
+    let key = read_user_bytes(mm, attr.key as *const u8, map.key_size)?;
+    let value = read_user_bytes(mm, attr.value as *const u8, map.value_size)?;
+    map.update_value(&key, &value, attr.flags).map(|_| 0)
 }
 
-fn bpf_prog_load(mm: &MemorySet, attr: *const u8, size: usize) -> isize {
+fn bpf_prog_load(mm: &MemorySet, attr: *const u8, size: usize) -> Result<isize, Errno> {
     //println!("bpf_prog_load called with attr=0x{:x}, size={}", attr as usize, size);
     if size < size_of::<BpfProgLoadAttr>() {
-        return Errno::EINVAL.as_isize();
+        return Err(Errno::EINVAL);
     }
-    let attr_ptr = attr as usize;
-    let attr = translated_read(mm, attr as *const BpfProgLoadAttr);
+    let attr = read_user(mm, attr as *const BpfProgLoadAttr)?;
     if attr.license == 0 {
         //println!("bpf_prog_load failed: license is required");
-        set_log_buf(mm, attr.log_buf, attr.log_size, b"missing license");
-        return Errno::EINVAL.as_isize();
+        set_log_buf(mm, attr.log_buf, attr.log_size, b"missing license")?;
+        return Err(Errno::EINVAL);
     }
     let mut insns = Vec::with_capacity(attr.insn_cnt as usize);
     for index in 0..attr.insn_cnt as usize {
         let insn_ptr = (attr.insns as *const BpfInsn).wrapping_add(index);
-        insns.push(translated_read(mm, insn_ptr));
+        insns.push(read_user(mm, insn_ptr)?);
     }
     match BpfProgFile::new(attr.prog_type, insns) {
         Ok(prog) => {
-            set_log_buf(mm, attr.log_buf, attr.log_size, b"\0");
-            install_bpf_fd(Arc::new(prog)).unwrap_or_else(|errno| errno.as_isize())
+            set_log_buf(mm, attr.log_buf, attr.log_size, b"\0")?;
+            install_bpf_fd(Arc::new(prog))
         }
         Err(errno) => {
-            set_log_buf(mm, attr.log_buf, attr.log_size, b"unsupported bpf program");
-            errno.as_isize()
+            set_log_buf(mm, attr.log_buf, attr.log_size, b"unsupported bpf program")?;
+            Err(errno)
         }
     }
 }

@@ -19,7 +19,7 @@ pub fn sys_msgsnd(msqid: usize, msgp: usize, msgsz: usize, msgflg: usize) -> isi
     }
 
     // 读取消息类型
-    let mtype = if let Some(m) = try_translated_read(&mm, msgp as *const isize) {
+    let mtype = if let Ok(m) = read_user(&mm, msgp as *const isize) {
         m
     } else {
         return EFAULT.as_isize();
@@ -31,7 +31,7 @@ pub fn sys_msgsnd(msqid: usize, msgp: usize, msgsz: usize, msgflg: usize) -> isi
 
     // 读取消息内容
     let msgtptr = msgp + core::mem::size_of::<usize>();
-    let Some(msg_buf) = translated_user_buffer(&mm, msgtptr as *const u8, msgsz) else {
+    let Ok(msg_buf) = pin_user_readable(&mm, msgtptr as *const u8, msgsz) else {
         return EFAULT.as_isize();
     };
     let mut text = vec![0u8; msg_buf.len()];

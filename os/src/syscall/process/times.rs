@@ -10,7 +10,7 @@ pub fn sys_times(tms_ptr: *mut usize) -> isize {
         tms_cutime: 0,
         tms_cstime: 0,
     };
-    if !try_translated_write(&mm, tms_ptr as *mut Tms, tms_val) {
+    if write_user(&mm, tms_ptr as *mut Tms, tms_val).is_err() {
         return EFAULT.as_isize();
     }
     let current_ms = get_time_ms();

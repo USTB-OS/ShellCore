@@ -11,7 +11,7 @@ pub fn sys_getsockopt(
     level: i32,
     optname: i32,
     optval: *mut u8,
-    optlen: *mut u32
+    optlen: *mut u32,
 ) -> isize {
     let task = crate::task::current_task().unwrap();
     let mm = current_user_mm();
@@ -25,61 +25,21 @@ pub fn sys_getsockopt(
     let _file = inner.fds[fd].file.as_ref().unwrap().clone();
     drop(inner);
 
-
-    const SOL_SOCKET: i32 = 1;  // 通用套接字
-    const SO_SNDBUF: i32 = 7;  // 发送缓冲区大小
-    const SO_RCVBUF: i32 = 8;  // 接收缓冲区大小
-    let mut len = crate::mm::translated_read(&mm, optlen);
-    if level == SOL_SOCKET {
-        match optname {
-
-            SO_SNDBUF | SO_RCVBUF => {
-                if len < 4 {
-                    return EINVAL.as_isize();
-                }
-                // 统一回报 16384 字节 (4 字节 i32 结构)
-                let buffer_size: i32 = 16384;
-                let bytes = buffer_size.to_ne_bytes();
-                let mut val_bufs = crate::mm::translated_byte_buffer_mut(&mm, optval, 4);
-                let mut current = 0;
-                for buf in val_bufs.iter_mut() {
-                    let copy_len = buf.len().min(4 - current);
-                    buf[..copy_len].copy_from_slice(&bytes[current..current + copy_len]);
-                    current += copy_len;
-                    if current == 4 { break; }
-                }
-                crate::mm::translated_write(&mm, optlen, 4u32);
-                return 0;
-            }
-            _ => {
-                if len >= 4 {
-                    let bytes = 0i32.to_ne_bytes();
-                    let mut val_bufs = crate::mm::translated_byte_buffer_mut(&mm, optval, 4);
-                    let mut current = 0;
-                    for buf in val_bufs.iter_mut() {
-                        let copy_len = buf.len().min(4 - current);
-                        buf[..copy_len].copy_from_slice(&bytes[current..current + copy_len]);
-                        current += copy_len;
-                        if current == 4 { break; }
-                    }
-                    crate::mm::translated_write(&mm, optlen, 4u32);
-                }
-                return 0;
-            }
-        }
+    const SOL_SOCKET: i32 = 1; // 通用套接字
+    const SO_SNDBUF: i32 = 7; // 发送缓冲区大小
+    const SO_RCVBUF: i32 = 8; // 接收缓冲区大小
+    let Ok(len) = read_user(&mm, optlen) else {
+        return EFAULT.as_isize();
+    };
+    let is_buffer_size = level == SOL_SOCKET && matches!(optname, SO_SNDBUF | SO_RCVBUF);
+    if len < 4 {
+        return if is_buffer_size { EINVAL.as_isize() } else { 0 };
     }
-    if len >= 4 {
-        let bytes = 0i32.to_ne_bytes();
-        let mut val_bufs = crate::mm::translated_byte_buffer_mut(&mm, optval, 4);
-        let mut current = 0;
-        for buf in val_bufs.iter_mut() {
-            let copy_len = buf.len().min(4 - current);
-            buf[..copy_len].copy_from_slice(&bytes[current..current + copy_len]);
-            current += copy_len;
-            if current == 4 { break; }
-        }
-        crate::mm::translated_write(&mm, optlen, 4u32);
+    let value: i32 = if is_buffer_size { 16384 } else { 0 };
+    if write_user(&mm, optval.cast::<i32>(), value).is_err()
+        || write_user(&mm, optlen, 4u32).is_err()
+    {
+        return EFAULT.as_isize();
     }
-
     0
 }

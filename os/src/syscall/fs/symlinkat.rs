@@ -5,14 +5,14 @@ pub fn sys_symlinkat(target: *const u8, newdirfd: isize, linkpath: *const u8) ->
     let task = current_task().unwrap();
 
     let target_str = {
-        if let Some(s) = try_translated_str(&mm, target) {
+        if let Ok(s) = read_user_string(&mm, target, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();
         }
     };
     let linkpath_str =
-        normalize_leading_dot_path(if let Some(s) = try_translated_str(&mm, linkpath) {
+        normalize_leading_dot_path(if let Ok(s) = read_user_string(&mm, linkpath, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();

@@ -4,7 +4,7 @@ use crate::process::scheduler::processor::current_user_asid;
 mod context;
 
 use crate::{KERNEL_STACK_SIZE, PAGE_SIZE, get_hart_id};
-use crate::mm::{translated_read, translated_write, try_translated_read, MemorySet, VirtAddr};
+use crate::mm::{read_user, write_user, MemorySet, VirtAddr};
 use crate::syscall::syscall;
 use crate::task::{
     KernelStack, SignalFlags,
@@ -275,8 +275,8 @@ fn debug_dump_user_stack_window(tag: &str, mm: &MemorySet, sp: usize, words: usi
     );
     for index in 0..words {
         let va = sp + index * core::mem::size_of::<usize>();
-        match try_translated_read(mm, va as *const usize) {
-            Some(value) => {
+        match read_user(mm, va as *const usize) {
+            Ok(value) => {
                 error!(
                     "[kernel] brk_stack {}: [0x{:x}] = 0x{:x}",
                     tag,
@@ -284,7 +284,7 @@ fn debug_dump_user_stack_window(tag: &str, mm: &MemorySet, sp: usize, words: usi
                     value
                 );
             }
-            None => {
+            Err(_) => {
                 error!(
                     "[kernel] brk_stack {}: [0x{:x}] = <unmapped>",
                     tag,
@@ -314,24 +314,24 @@ fn debug_dump_brk_snapshot(tag: &str, cx: &TrapContext, mm: &MemorySet) {
 }
 
 /// 从 era 获取异常的指令
-fn read_faulting_instruction(era: usize, user_mm: &Option<Arc<MemorySet>>) -> u32 {
+fn read_faulting_instruction(era: usize, user_mm: &Option<Arc<MemorySet>>) -> Result<u32, &'static str> {
     match user_mm {
-        Some(mm) => translated_read(mm, era as *const u32),
-        None => unsafe { (era as *const u32).read_volatile() },
+        Some(mm) => read_user(mm, era as *const u32).map_err(|_| "invalid instruction address"),
+        None => Ok(unsafe { (era as *const u32).read_volatile() }),
     }
 }
 
-fn read_ale<T: Copy>(vaddr: usize, user_mm: &Option<Arc<MemorySet>>) -> T {
+fn read_ale<T: zerocopy::FromBytes>(vaddr: usize, user_mm: &Option<Arc<MemorySet>>) -> Result<T, &'static str> {
     match user_mm {
-        Some(mm) => translated_read(mm, vaddr as *const T),
-        None => unsafe { (vaddr as *const T).read_unaligned() },
+        Some(mm) => read_user(mm, vaddr as *const T).map_err(|_| "invalid load address"),
+        None => Ok(unsafe { (vaddr as *const T).read_unaligned() }),
     }
 }
 
-fn write_ale<T>(vaddr: usize, value: T, user_mm: &Option<Arc<MemorySet>>) {
+fn write_ale<T: zerocopy::IntoBytes + zerocopy::Immutable>(vaddr: usize, value: T, user_mm: &Option<Arc<MemorySet>>) -> Result<(), &'static str> {
     match user_mm {
-        Some(mm) => translated_write(mm, vaddr as *mut T, value),
-        None => unsafe { (vaddr as *mut T).write_unaligned(value) },
+        Some(mm) => write_user(mm, vaddr as *mut T, value).map_err(|_| "invalid store address"),
+        None => Ok(unsafe { (vaddr as *mut T).write_unaligned(value) }),
     }
 }
 
@@ -342,7 +342,7 @@ fn write_ale<T>(vaddr: usize, value: T, user_mm: &Option<Arc<MemorySet>>) {
 fn handle_ale(cx: &mut TrapContext, badv: usize, is_user: bool) -> Result<(), &'static str> {
     let era = cx.get_rt();
     let user_mm = is_user.then(current_user_mm);
-    let bad_ins = read_faulting_instruction(era, &user_mm);
+    let bad_ins = read_faulting_instruction(era, &user_mm)?;
     let rd = (bad_ins & 0x1F) as usize;
     let opcode_8 = bad_ins >> 24;
     let opcode_10 = bad_ins >> 22;
@@ -360,21 +360,21 @@ fn handle_ale(cx: &mut TrapContext, badv: usize, is_user: bool) -> Result<(), &'
             match opcode_8 {
                 0x24 => {
                     if rd != 0 {
-                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm) as i32 as i64 as usize;
+                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as i32 as i64 as usize;
                     }
                 }
                 0x25 => {
                     let value = if rd != 0 { cx.r[rd] as u32 } else { 0 };
-                    write_ale(vaddr, value, &user_mm);
+                    write_ale(vaddr, value, &user_mm)?;
                 }
                 0x26 => {
                     if rd != 0 {
-                        cx.r[rd] = read_ale::<u64>(vaddr, &user_mm) as usize;
+                        cx.r[rd] = read_ale::<u64>(vaddr, &user_mm)? as usize;
                     }
                 }
                 0x27 => {
                     let value = if rd != 0 { cx.r[rd] as u64 } else { 0 };
-                    write_ale(vaddr, value, &user_mm);
+                    write_ale(vaddr, value, &user_mm)?;
                 }
                 _ => unreachable!(),
             }
@@ -397,39 +397,39 @@ fn handle_ale(cx: &mut TrapContext, badv: usize, is_user: bool) -> Result<(), &'
             match opcode_10 {
                 0x0A1 => {
                     if rd != 0 {
-                        cx.r[rd] = read_ale::<u16>(vaddr, &user_mm) as i16 as i64 as usize;
+                        cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)? as i16 as i64 as usize;
                     }
                 }
                 0x0A2 => {
                     if rd != 0 {
-                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm) as i32 as i64 as usize;
+                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as i32 as i64 as usize;
                     }
                 }
                 0x0A3 => {
                     if rd != 0 {
-                        cx.r[rd] = read_ale::<u64>(vaddr, &user_mm) as usize;
+                        cx.r[rd] = read_ale::<u64>(vaddr, &user_mm)? as usize;
                     }
                 }
                 0x0A5 => {
                     let value = if rd != 0 { cx.r[rd] as u16 } else { 0 };
-                    write_ale(vaddr, value, &user_mm);
+                    write_ale(vaddr, value, &user_mm)?;
                 }
                 0x0A6 => {
                     let value = if rd != 0 { cx.r[rd] as u32 } else { 0 };
-                    write_ale(vaddr, value, &user_mm);
+                    write_ale(vaddr, value, &user_mm)?;
                 }
                 0x0A7 => {
                     let value = if rd != 0 { cx.r[rd] as u64 } else { 0 };
-                    write_ale(vaddr, value, &user_mm);
+                    write_ale(vaddr, value, &user_mm)?;
                 }
                 0x0A9 => {
                     if rd != 0 {
-                        cx.r[rd] = read_ale::<u16>(vaddr, &user_mm) as usize;
+                        cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)? as usize;
                     }
                 }
                 0x0AA => {
                     if rd != 0 {
-                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm) as usize;
+                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as usize;
                     }
                 }
                 _ => unreachable!(),
@@ -449,41 +449,41 @@ fn handle_ale(cx: &mut TrapContext, badv: usize, is_user: bool) -> Result<(), &'
                     match opcode_16 {
                         0x3804 => {
                             if rd != 0 {
-                                cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)
+                                cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)?
                                     as i16 as i64 as usize;
                             }
                         }
                         0x3808 => {
                             if rd != 0 {
-                                cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)
+                                cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)?
                                     as i32 as i64 as usize;
                             }
                         }
                         0x380C => {
                             if rd != 0 {
-                                cx.r[rd] = read_ale::<u64>(vaddr, &user_mm) as usize;
+                                cx.r[rd] = read_ale::<u64>(vaddr, &user_mm)? as usize;
                             }
                         }
                         0x3814 => {
                             let value = if rd != 0 { cx.r[rd] as u16 } else { 0 };
-                            write_ale(vaddr, value, &user_mm);
+                            write_ale(vaddr, value, &user_mm)?;
                         }
                         0x3818 => {
                             let value = if rd != 0 { cx.r[rd] as u32 } else { 0 };
-                            write_ale(vaddr, value, &user_mm);
+                            write_ale(vaddr, value, &user_mm)?;
                         }
                         0x381C => {
                             let value = if rd != 0 { cx.r[rd] as u64 } else { 0 };
-                            write_ale(vaddr, value, &user_mm);
+                            write_ale(vaddr, value, &user_mm)?;
                         }
                         0x3824 => {
                             if rd != 0 {
-                                cx.r[rd] = read_ale::<u16>(vaddr, &user_mm) as usize;
+                                cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)? as usize;
                             }
                         }
                         0x3828 => {
                             if rd != 0 {
-                                cx.r[rd] = read_ale::<u32>(vaddr, &user_mm) as usize;
+                                cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as usize;
                             }
                         }
                         _ => unreachable!(),
@@ -869,9 +869,6 @@ pub fn trap_return() -> ! {
     }
     // la64因为是先切换特权级再跳，切换特权级时会自动关闭内存窗口可用性，不需要用跳板，restore直接跳转即可
     let restore = __restore as *const() as usize;
-    // 调试打印，观察程序内存是否正常映射
-    //let debug_buff = translated_byte_buffer(user_satp, 0x20_0000 as *const u8, 128);
-    //println!("[kernel] trap_return: debug_buff = {:x?}", debug_buff);
     // 1_001000_0000_0000_0000_0000 访存指令地址错例外
     //println!("[kernel] calling __restore, address: 0x{:x}", restore);
 

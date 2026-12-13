@@ -2,7 +2,7 @@ use super::*;
 
 pub fn sys_mknod(dirfd: isize, path: *const u8, mode: u32, _dev: u64) -> isize {
     let mm = current_user_mm();
-    let path_str = normalize_leading_dot_path(if let Some(s) = try_translated_str(&mm, path) {
+    let path_str = normalize_leading_dot_path(if let Ok(s) = read_user_string(&mm, path, USER_STRING_MAX_LEN) {
         s
     } else {
         return EFAULT.as_isize();

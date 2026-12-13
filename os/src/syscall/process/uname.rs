@@ -3,7 +3,7 @@ use super::*;
 pub fn sys_uname(uts: *mut UtsName) -> isize {
     let mm = current_user_mm();
     let mut uts_name = {
-        if let Some(u) = try_translated_read(&mm, uts) {
+        if let Ok(u) = read_user(&mm, uts) {
             u
         } else {
             return EFAULT.as_isize();
@@ -54,7 +54,7 @@ pub fn sys_uname(uts: *mut UtsName) -> isize {
     fill_uts_field(&mut uts_name.version, version);
     fill_uts_field(&mut uts_name.machine, machine);
     fill_uts_field(&mut uts_name.domainname, domainname);
-    if !try_translated_write(&mm, uts, uts_name) {
+    if write_user(&mm, uts, uts_name).is_err() {
         return EFAULT.as_isize();
     }
 

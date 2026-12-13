@@ -3,7 +3,7 @@ use crate::process::task::TaskControlBlock;
 use crate::process::{block_current_and_run_next, block_current_and_run_next_if, wake_up_task};
 use crate::sync::WaitQueue;
 use spin::Mutex;
-use crate::mm::{UserBuffer, translated_user_buffer, translated_user_buffer_mut, try_translated_read, try_translated_write};
+use crate::mm::{UserBuffer, pin_user_readable, pin_user_writable, read_user, write_user};
 use alloc::vec::Vec;
 
 // struct uffdio_api { api: u64, features: u64, ioctls: u64 }  → 24 bytes
@@ -161,34 +161,41 @@ impl File for UserPageFaultInfo {
     fn ioctl(&self, request: u32, argp: usize, mm: &crate::mm::MemorySet) -> isize {
         match request {
             UFFDIO_API => {
-                let api: u64 = try_translated_read(mm, argp as *const u64).unwrap_or(0);
+                let Ok(api) = read_user(mm, argp as *const u64) else {
+                    return Errno::EFAULT.as_isize();
+                };
                 if api != 0xAA {
                     return Errno::EINVAL.as_isize();
                 }
                 // features = 0, ioctls = _UFFDIO_REGISTER | _UFFDIO_COPY
                 let ioctls: u64 = (1 << _UFFDIO_REGISTER_BIT) | (1 << _UFFDIO_COPY_BIT);
-                try_translated_write(mm, (argp + 8) as *mut u64, 0u64);
-                try_translated_write(mm, (argp + 16) as *mut u64, ioctls);
+                if write_user(mm, (argp + 8) as *mut [u64; 2], [0, ioctls]).is_err() {
+                    return Errno::EFAULT.as_isize();
+                }
                 0
             }
             UFFDIO_REGISTER => {
-                let start: u64 = try_translated_read(mm, argp as *const u64).unwrap_or(0);
-                let len: u64 = try_translated_read(mm, (argp + 8) as *const u64).unwrap_or(0);
-                let mode: u64 = try_translated_read(mm, (argp + 16) as *const u64).unwrap_or(0);
+                let Ok([start, len, mode]) = read_user(mm, argp as *const [u64; 3]) else {
+                    return Errno::EFAULT.as_isize();
+                };
                 if mode & 1 == 0 {
                     return Errno::EINVAL.as_isize();
                 }
+                let ioctls = 1u64 << _UFFDIO_COPY_BIT;
+                if write_user(mm, (argp + 24) as *mut u64, ioctls).is_err() {
+                    return Errno::EFAULT.as_isize();
+                }
                 self.registered_ranges.lock()
                     .push((start as usize, len as usize));
-                let ioctls: u64 = (1 << _UFFDIO_COPY_BIT);
-                try_translated_write(mm, (argp + 24) as *mut u64, ioctls);
                 0
             }
             UFFDIO_COPY => {
-                let dst: u64 = try_translated_read(mm, argp as *const u64).unwrap_or(0);
-                let src: u64 = try_translated_read(mm, (argp + 8) as *const u64).unwrap_or(0);
-                let len: u64 = try_translated_read(mm, (argp + 16) as *const u64).unwrap_or(0);
-                let mode: u64 = try_translated_read(mm, (argp + 24) as *const u64).unwrap_or(0);
+                let Ok([dst, src, len, mode]) = read_user(mm, argp as *const [u64; 4]) else {
+                    return Errno::EFAULT.as_isize();
+                };
+                let Ok(mut copied) = pin_user_writable(mm, (argp + 32) as *mut u8, 8) else {
+                    return Errno::EFAULT.as_isize();
+                };
 
                 // Do not nest the fault queue lock with a task-inner lock.
                 // Clone the task first, then clone its MM under only the short
@@ -216,14 +223,14 @@ impl File for UserPageFaultInfo {
                 );
 
                 // 2. 从 src 拷贝数据到 dst
-                let Some(src_buf) = translated_user_buffer(
+                let Ok(src_buf) = pin_user_readable(
                     mm,
                     src as *const u8,
                     len as usize,
                 ) else {
                     return Errno::EFAULT.as_isize();
                 };
-                let Some(dst_buf) = translated_user_buffer_mut(
+                let Ok(dst_buf) = pin_user_writable(
                     &faulting_mm,
                     dst as *mut u8,
                     len as usize,
@@ -235,7 +242,7 @@ impl File for UserPageFaultInfo {
                 }
 
                 // 3. 写回已拷贝字节数
-                try_translated_write(mm, (argp + 32) as *mut i64, len as i64);
+                copied.write(&(len as i64).to_ne_bytes());
 
                 // 4. 唤醒缺页线程
                 if mode & 1 == 0 {

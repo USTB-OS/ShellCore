@@ -18,7 +18,7 @@ pub fn sys_timer_settime(
 
     let mm = current_user_mm();
     let owner_pid = current_task().unwrap().getpid();
-    let Some(new_spec) = try_translated_read(&mm, new_value) else {
+    let Ok(new_spec) = read_user(&mm, new_value) else {
         return EFAULT.as_isize();
     };
     let Some(previous) = get_posix_timer_spec(timer_id, owner_pid) else {
@@ -28,7 +28,7 @@ pub fn sys_timer_settime(
     if set_posix_timer(timer_id, owner_pid, new_spec, flags & TIMER_ABSTIME != 0).is_none() {
         return EINVAL.as_isize();
     }
-    if !old_value.is_null() && !try_translated_write(&mm, old_value, previous) {
+    if !old_value.is_null() && write_user(&mm, old_value, previous).is_err() {
         return EFAULT.as_isize();
     }
     0

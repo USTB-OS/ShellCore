@@ -25,7 +25,7 @@ pub fn sys_timer_create(clock_id: i32, event: *const KernelSigEvent, timer_id: *
         // Linux在event为NULL时默认向进程发送SIGALRM。
         (SIGEV_SIGNAL, 14, 0, 0)
     } else {
-        let Some(event) = try_translated_read(&mm, event) else {
+        let Ok(event) = read_user(&mm, event) else {
             return EFAULT.as_isize();
         };
         if !matches!(event.notify, SIGEV_SIGNAL | SIGEV_NONE | SIGEV_THREAD_ID) {
@@ -62,7 +62,7 @@ pub fn sys_timer_create(clock_id: i32, event: *const KernelSigEvent, timer_id: *
         interval_ns: 0,
     });
 
-    if !try_translated_write(&mm, timer_id, id) {
+    if write_user(&mm, timer_id, id).is_err() {
         remove_posix_timer(id);
         return EFAULT.as_isize();
     }

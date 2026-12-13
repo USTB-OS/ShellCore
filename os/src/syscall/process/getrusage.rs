@@ -27,7 +27,7 @@ pub fn sys_getrusage(who: i32, usage_ptr: *mut Rusage) -> isize {
         },
         ..Default::default()
     };
-    if try_translated_write(&mm, usage_ptr, usage) {
+    if write_user(&mm, usage_ptr, usage).is_ok() {
         0
     } else {
         EFAULT.as_isize()

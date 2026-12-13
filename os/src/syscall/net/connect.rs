@@ -20,7 +20,7 @@ pub fn sys_connect(fd: usize, addr: *const u8, addrlen: u32) -> isize {
         return Errno::EFAULT.as_isize();
     }
     let family_bytes = {
-        if let Some(b) = try_translated_read(&mm, addr as *const [u8; 2]) {
+        if let Ok(b) = read_user(&mm, addr as *const [u8; 2]) {
             b
         } else {
             return EFAULT.as_isize();
@@ -42,7 +42,7 @@ pub fn sys_connect(fd: usize, addr: *const u8, addrlen: u32) -> isize {
         return Errno::EAFNOSUPPORT.as_isize();
     }
     let sockaddr = {
-        if let Some(s) = try_translated_read(&mm, addr as *const [u8; 16]) {
+        if let Ok(s) = read_user(&mm, addr as *const [u8; 16]) {
             s
         } else {
             return EFAULT.as_isize();

@@ -23,7 +23,7 @@ pub use shmget::sys_shmget;
 use crate::{
     auth::{FileMode, PermSet, PermStat},
     ipc::{msg::*, shm::*, namespace::*, IpcPerm},
-    mm::{mmap, translated_user_buffer, translated_user_buffer_mut, try_translated_read, try_translated_write},
+    mm::{mmap, pin_user_readable, pin_user_writable, read_user, write_user},
     process::current_user_mm,
 };
 use super::*;

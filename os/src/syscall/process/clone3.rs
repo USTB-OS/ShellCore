@@ -11,19 +11,19 @@ pub fn sys_clone3(uargs: *const CloneArgs, size: usize) -> isize {
 
     let mm = current_user_mm();
     let args = if size < CLONE_ARGS_SIZE_VER1 {
-        match try_translated_read(&mm, uargs as *const CloneArgsV0) {
-            Some(args) => CloneArgs::from(args),
-            None => return EFAULT.as_isize(),
+        match read_user(&mm, uargs as *const CloneArgsV0) {
+            Ok(args) => CloneArgs::from(args),
+            Err(_) => return EFAULT.as_isize(),
         }
     } else if size < CLONE_ARGS_SIZE_VER2 {
-        match try_translated_read(&mm, uargs as *const CloneArgsV1) {
-            Some(args) => CloneArgs::from(args),
-            None => return EFAULT.as_isize(),
+        match read_user(&mm, uargs as *const CloneArgsV1) {
+            Ok(args) => CloneArgs::from(args),
+            Err(_) => return EFAULT.as_isize(),
         }
     } else {
-        match try_translated_read(&mm, uargs) {
-            Some(args) => args,
-            None => return EFAULT.as_isize(),
+        match read_user(&mm, uargs) {
+            Ok(args) => args,
+            Err(_) => return EFAULT.as_isize(),
         }
     };
 

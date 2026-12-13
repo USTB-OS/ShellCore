@@ -223,7 +223,7 @@ impl TimerManager {
 
 /// clock/time 相关系统调用使用的绝对时间 ABI 结构。
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy, Debug)]
 pub struct TimeSpec {
     /// 秒部分，通常表示自某个时间原点以来的整秒数。
     pub tv_sec: usize,
@@ -233,7 +233,7 @@ pub struct TimeSpec {
 
 /// timeval 风格的用户态 ABI 结构。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy, Default)]
 pub struct TimeVal {
     /// 秒部分。
     pub sec: usize,
@@ -246,7 +246,7 @@ pub struct TimeVal {
 /// 第二个字段为了兼容 Linux ABI，仍保留 `tv_usec` 这个历史名字。
 /// 当时钟处于纳秒模式时，这个槽位里存放的是纳秒，而不是微秒。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy, Default)]
 pub struct TimexTimeVal {
     /// 调整时间或设置偏移时使用的秒部分。
     pub tv_sec: i64,
@@ -256,7 +256,7 @@ pub struct TimexTimeVal {
 
 /// `clock_adjtime`/`adjtimex` 使用的 Linux 兼容 `timex` ABI。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy, Default)]
 pub struct Timex {
     /// 位掩码，指定本次调用要把哪些字段当作输入来处理。
     pub modes: u32,
@@ -306,7 +306,7 @@ pub struct Timex {
 
 /// `setitimer` 一类系统调用使用的区间定时器 ABI。
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy)]
 pub struct ITimerVal {
     /// 定时器触发后的重装周期。
     pub it_interval: TimeVal,
@@ -315,6 +315,7 @@ pub struct ITimerVal {
 }
 
 /// RTC 相关 ioctl 使用的日历时间表示。
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable)]
 #[repr(C)]
 pub struct RtcTime {
     /// 当前分钟内的秒，范围 [0, 59]。

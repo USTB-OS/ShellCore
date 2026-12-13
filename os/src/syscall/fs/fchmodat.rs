@@ -6,7 +6,7 @@ pub fn sys_fchmodat(dirfd: isize, path_ptr: *const u8, mode: u32) -> isize {
     let euid = current_euid();
 
     let path = {
-        if let Some(s) = try_translated_str(&mm, path_ptr) {
+        if let Ok(s) = read_user_string(&mm, path_ptr, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();

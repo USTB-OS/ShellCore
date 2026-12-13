@@ -4,7 +4,7 @@ impl Rlimit {
     pub const fn new(rlim_cur: usize, rlim_max: usize) -> Self { Self { rlim_cur, rlim_max } }
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy)]
 pub struct Rlimit64 { pub cur_lmt: usize, pub max_lmt: usize }
 #[derive(Clone)]
 pub struct Rlimits {

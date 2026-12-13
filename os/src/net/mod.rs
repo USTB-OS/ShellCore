@@ -67,7 +67,7 @@ impl<'a, D: EthernetDevice> phy::TxToken for TxToken<'a, D> {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::FromBytes, Debug, Clone, Copy)]
 pub struct IoVec {
     pub iov_base: usize, // 指向缓冲区的指针
     pub iov_len: usize,  // 缓冲区长度
@@ -75,7 +75,7 @@ pub struct IoVec {
 
 /// recvmsg / sendmsg 的核心控制结构体
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy)]
 pub struct MsgHdr {
     pub msg_name: usize,       // 目标/源地址指针 (sockaddr)
     pub msg_namelen: u32,      // 地址长度

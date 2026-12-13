@@ -118,14 +118,13 @@ pub fn sys_epoll_ctl(epfd: usize, op: i32, fd: usize, event_ptr: usize) -> isize
 
     let event = if op != 2 {
         // 如果不是 EPOLL_CTL_DEL，就需要读取用户态传来的数据
-        //   使用你提供的 translated_ref
-        if let Some(ev) = try_translated_read(&mm, event_ptr as *const EpollEvent) {
+        if let Ok(ev) = read_user(&mm, event_ptr as *const EpollEvent) {
             ev
         } else {
             return EFAULT.as_isize();
         }
     } else {
-        EpollEvent { events: 0, data: 0 }
+        EpollEvent { events: 0, _pad: 0, data: 0 }
     };
 
     let mut list = epoll_file.interest_list.lock();

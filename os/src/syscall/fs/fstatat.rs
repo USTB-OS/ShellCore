@@ -3,7 +3,7 @@ use super::*;
 pub fn sys_fstatat(dirfd: isize, path_ptr: *const u8, st: *mut Stat, flags: usize) -> isize {
     let mm = current_user_mm();
     let path_str = {
-        if let Some(s) = crate::mm::try_translated_str(&mm, path_ptr) {
+        if let Ok(s) = crate::mm::read_user_string(&mm, path_ptr, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();
@@ -36,7 +36,7 @@ pub fn sys_fstatat(dirfd: isize, path_ptr: *const u8, st: *mut Stat, flags: usiz
             stat.mtime_sec = msec;
             stat.mtime_nsec = mnsec;
         }
-        if !try_translated_write(&mm, st, stat) {
+        if write_user(&mm, st, stat).is_err() {
             return EFAULT.as_isize();
         }
         return 0;
@@ -46,7 +46,7 @@ pub fn sys_fstatat(dirfd: isize, path_ptr: *const u8, st: *mut Stat, flags: usiz
         let mut stat: Stat = unsafe { core::mem::zeroed() };
         stat.mode = 0o100755; // 假装它是个普通空文件，让 du 闭嘴
         stat.size = 0;
-        crate::mm::translated_write(&mm, st, stat);
+        if write_user(&mm, st, stat).is_err() { return EFAULT.as_isize() }
         return 0;
     }
     let base_dir = if path_str.starts_with('/') {
@@ -82,7 +82,7 @@ pub fn sys_fstatat(dirfd: isize, path_ptr: *const u8, st: *mut Stat, flags: usiz
         Ok(dentry) => {
             let stat = dentry.inode.get_stat();
             //warn!("mtime = {}.{} , atime = {}.{}, inode={}", stat.mtime_sec, stat.mtime_nsec, stat.atime_sec, stat.atime_nsec, dentry.name);
-            if !try_translated_write(&mm, st, stat) {
+            if write_user(&mm, st, stat).is_err() {
                 return EFAULT.as_isize();
             }
             0

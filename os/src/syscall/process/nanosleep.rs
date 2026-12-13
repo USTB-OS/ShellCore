@@ -3,7 +3,7 @@ use super::*;
 pub fn sys_nanosleep(req: *const TimeSpec, rem: *mut TimeSpec) -> isize {
     let mm = current_user_mm();
     let req_val = {
-        if let Some(ts) = try_translated_read(&mm, req) {
+        if let Ok(ts) = read_user(&mm, req) {
             ts
         } else {
             return EFAULT.as_isize();

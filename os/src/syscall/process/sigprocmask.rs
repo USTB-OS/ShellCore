@@ -12,7 +12,7 @@ pub fn sys_sigprocmask(
     let set_flags = if set_ptr.is_null() {
         None
     } else {
-        let Some(set_val) = try_translated_read(&mm, set_ptr) else {
+        let Ok(set_val) = read_user(&mm, set_ptr) else {
             return EFAULT.as_isize();
         };
         let mut flags = SignalFlags::from_bits_truncate(set_val as u64);
@@ -22,7 +22,7 @@ pub fn sys_sigprocmask(
 
     let task = current_task().unwrap();
     let old_mask = task.inner_exclusive_access().blocked.bits() as usize;
-    if !oldset_ptr.is_null() && !try_translated_write(&mm, oldset_ptr, old_mask) {
+    if !oldset_ptr.is_null() && write_user(&mm, oldset_ptr, old_mask).is_err() {
         return EFAULT.as_isize();
     }
 

@@ -19,7 +19,7 @@ pub fn sys_fstat(fd: usize, st: *mut Stat) -> isize {
             stat.mtime_sec = msec;
             stat.mtime_nsec = mnsec;
         }
-        if !try_translated_write(&mm, st, stat) {
+        if write_user(&mm, st, stat).is_err() {
             return EFAULT.as_isize();
         }
         0

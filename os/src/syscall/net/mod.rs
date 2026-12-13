@@ -36,7 +36,7 @@ use crate::process::*;
 use crate::process::signal::get_pending_signals;
 use crate::syscall::Errno::*;
 use crate::syscall::Arc;
-use crate::mm::{try_translated_read, try_translated_write, translated_byte_buffer, UserBuffer};
+use crate::mm::{read_user, write_user, UserBuffer};
 use crate::syscall::errno::Errno;
 use alloc::vec;
 use crate::net::MsgHdr;

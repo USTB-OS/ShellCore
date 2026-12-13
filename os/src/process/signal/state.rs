@@ -8,6 +8,7 @@ use super::{SignalAction, SignalActions};
 pub const MAX_SIG: usize = 64;
 
 bitflags! {
+    #[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes)]
     pub struct SignalFlags: u64 {
         const SIGHUP = 1 << 0; const SIGINT = 1 << 1; const SIGQUIT = 1 << 2;
         const SIGILL = 1 << 3; const SIGTRAP = 1 << 4; const SIGABRT = 1 << 5;

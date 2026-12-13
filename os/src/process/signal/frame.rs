@@ -1,9 +1,9 @@
-use crate::mm::{try_translated_read, try_translated_write};
+use crate::mm::{read_user, write_user};
 use crate::process::{current_task, SignalFlags, TaskControlBlockInner};
 use crate::process::trap::TrapContext;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy)]
 pub struct SignalAltStack {
 	pub ss_sp: usize,
 	pub ss_flags: i32,
@@ -61,7 +61,7 @@ const USER_SIGSET_WORDS: usize = 128 / core::mem::size_of::<usize>();
 
 #[cfg(target_arch = "riscv64")]
 #[repr(C, align(16))]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy)]
 struct RiscvMContext {
 	gregs: [usize; 32],
 	fpregs: [u8; 528],
@@ -80,18 +80,19 @@ impl RiscvMContext {
 
 #[cfg(target_arch = "riscv64")]
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy)]
 struct SignalUserContext {
 	uc_flags: usize,
 	uc_link: usize,
 	uc_stack: SignalAltStack,
 	uc_sigmask: [usize; USER_SIGSET_WORDS],
+	__uc_pad: u64,
 	uc_mcontext: RiscvMContext,
 }
 
 #[cfg(target_arch = "loongarch64")]
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy)]
 struct SignalUserContext {
 	uc_flags: usize,
 	uc_link: usize,
@@ -101,6 +102,7 @@ struct SignalUserContext {
 	uc_mcontext_pc: usize,
 	uc_mcontext_gregs: [usize; 32],
 	uc_mcontext_flags: u32,
+	__tail_pad: u32,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -123,6 +125,7 @@ impl SignalUserContext {
 			uc_link: 0,
 			uc_stack: alt_stack,
 			uc_sigmask,
+			__uc_pad: 0,
 			uc_mcontext,
 		}
 	}
@@ -160,6 +163,7 @@ impl SignalUserContext {
 			uc_mcontext_pc: trap_ctx.get_rt(),
 			uc_mcontext_gregs: trap_ctx.r,
 			uc_mcontext_flags: 0,
+			__tail_pad: 0,
 		}
 	}
 
@@ -178,7 +182,7 @@ impl SignalUserContext {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Clone, Copy)]
 struct SignalFrame {
 	info: crate::syscall::process::SigInfo,
 	ucontext: SignalUserContext,
@@ -225,7 +229,7 @@ pub(super) fn push_signal_frame(
 	if !mm.ensure_writable_user_range(frame_sp, frame_size) {
 		return None;
 	}
-	if !try_translated_write(&mm, frame_sp as *mut SignalFrame, frame) {
+	if write_user(&mm, frame_sp as *mut SignalFrame, frame).is_err() {
 		return None;
 	}
 
@@ -252,7 +256,7 @@ pub(crate) fn restore_signal_context(task_inner: &mut TaskControlBlockInner) -> 
 		return None;
 	}
 	let user_ctx: SignalUserContext =
-		try_translated_read(&mm, ucontext_ptr as *const SignalUserContext)?;
+		read_user(&mm, ucontext_ptr as *const SignalUserContext).ok()?;
 	#[cfg(target_arch = "riscv64")]
 	warn!(
 		"[SIG_RESTORE TP] tid={} saved_pc={:#x} saved_sp={:#x} saved_ra={:#x} saved_tp={:#x} saved_a0={:#x} user_pc={:#x} user_sp={:#x} user_ra={:#x} user_tp={:#x} user_a0={:#x}",

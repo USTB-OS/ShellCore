@@ -14,10 +14,7 @@ pub fn sys_pselect6(
     let mm = current_user_mm();
 
     let _signal_mask_guard = if sigmask_arg as usize != 0 {
-        let Some(mask_ptr) = try_translated_read(&mm, sigmask_arg) else {
-            return EFAULT.as_isize();
-        };
-        let Some(sigsetsize) = try_translated_read(&mm, unsafe { sigmask_arg.add(1) }) else {
+        let Ok([mask_ptr, sigsetsize]) = read_user(&mm, sigmask_arg.cast::<[usize; 2]>()) else {
             return EFAULT.as_isize();
         };
         match install_temporary_signal_mask(mask_ptr, sigsetsize) {
@@ -32,30 +29,30 @@ pub fn sys_pselect6(
     let mut readfds = 0usize;
     if readfds_ptr as usize != 0 {
         readfds = {
-            if let Some(rf) = crate::mm::try_translated_read(&mm, readfds_ptr) {
+            if let Ok(rf) = read_user(&mm, readfds_ptr) {
                 rf
             } else {
-                return crate::syscall::errno::Errno::EFAULT.as_isize();
+                return EFAULT.as_isize();
             }
         };
     }
     let mut writefds = 0usize;
     if writefds_ptr as usize != 0 {
         writefds = {
-            if let Some(wf) = crate::mm::try_translated_read(&mm, writefds_ptr) {
+            if let Ok(wf) = read_user(&mm, writefds_ptr) {
                 wf
             } else {
-                return crate::syscall::errno::Errno::EFAULT.as_isize();
+                return EFAULT.as_isize();
             }
         };
     }
     let mut exceptfds = 0usize;
     if exceptfds_ptr as usize != 0 {
         exceptfds = {
-            if let Some(ef) = crate::mm::try_translated_read(&mm, exceptfds_ptr) {
+            if let Ok(ef) = read_user(&mm, exceptfds_ptr) {
                 ef
             } else {
-                return crate::syscall::errno::Errno::EFAULT.as_isize();
+                return EFAULT.as_isize();
             }
         };
     }
@@ -64,7 +61,7 @@ pub fn sys_pselect6(
     let mut timeout_ms: usize = 0;
     if has_timeout {
         let timespec = {
-            if let Some(ts) = try_translated_read(&mm, _timeout as *const TimeSpec) {
+            if let Ok(ts) = read_user(&mm, _timeout as *const TimeSpec) {
                 ts
             } else {
                 return EFAULT.as_isize();
@@ -98,10 +95,10 @@ pub fn sys_pselect6(
     loop {
         if readfds_ptr as usize != 0 {
             readfds = {
-                if let Some(rf) = crate::mm::try_translated_read(&mm, readfds_ptr) {
+                if let Ok(rf) = read_user(&mm, readfds_ptr) {
                     rf
                 } else {
-                    return crate::syscall::errno::Errno::EFAULT.as_isize();
+                    return EFAULT.as_isize();
                 }
             };
         }
@@ -311,37 +308,17 @@ pub fn sys_pselect6(
             }
             drop(process_inner);
             drop(queues);
-            if ready_count > 0 {
-                // 写入用户态态指针
-                if readfds_ptr as usize != 0
-                    && !crate::mm::try_translated_write(&mm, readfds_ptr, ready_readfds)
-                {
-                    return crate::syscall::errno::Errno::EFAULT.as_isize();
+            // 超时时三个就绪集合均为零，也需要写回。
+            for (ptr, ready) in [
+                (readfds_ptr, ready_readfds),
+                (writefds_ptr, ready_writefds),
+                (exceptfds_ptr, ready_exceptfds),
+            ] {
+                if !ptr.is_null() && write_user(&mm, ptr, ready).is_err() {
+                    return EFAULT.as_isize();
                 }
-                if writefds_ptr as usize != 0
-                    && !crate::mm::try_translated_write(&mm, writefds_ptr, ready_writefds)
-                {
-                    return crate::syscall::errno::Errno::EFAULT.as_isize();
-                }
-                if exceptfds_ptr as usize != 0
-                    && !crate::mm::try_translated_write(&mm, exceptfds_ptr, ready_exceptfds)
-                {
-                    return crate::syscall::errno::Errno::EFAULT.as_isize();
-                }
-                return ready_count as isize;
-            } else {
-                // 超时返回
-                if readfds_ptr as usize != 0 {
-                    crate::mm::try_translated_write(&mm, readfds_ptr, 0);
-                }
-                if writefds_ptr as usize != 0 {
-                    crate::mm::try_translated_write(&mm, writefds_ptr, 0);
-                }
-                if exceptfds_ptr as usize != 0 {
-                    crate::mm::try_translated_write(&mm, exceptfds_ptr, 0);
-                }
-                return 0;
             }
+            return ready_count as isize;
         }
         // 被 net_poll 唤醒，让出 CPU
         crate::task::suspend_current_and_run_next();

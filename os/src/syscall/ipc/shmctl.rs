@@ -23,15 +23,15 @@ pub fn sys_shmctl(shmid: u32, cmd: usize, buf: usize) -> isize {
                 return EACCES.as_isize();
             }
             let ds = shm.get_stat();
-            if !try_translated_write(&mm, buf as *mut ShmidDs, ds) {
+            if write_user(&mm, buf as *mut ShmidDs, ds).is_err() {
                 return EFAULT.as_isize();
             }
             0
         }
         IPC_SET => {
-            let ds: ShmidDs = match try_translated_read(&mm, buf as *const ShmidDs) {
-                Some(d) => d,
-                None => return EFAULT.as_isize(),
+            let ds: ShmidDs = match read_user(&mm, buf as *const ShmidDs) {
+                Ok(d) => d,
+                Err(_) => return EFAULT.as_isize(),
             };
             if !ipc_owner_check(&shm.get_perm(), uid)
                 && !ipc_write_check(&shm.get_perm(), uid, gid)

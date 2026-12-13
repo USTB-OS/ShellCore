@@ -31,7 +31,7 @@ pub fn sys_sendto(
         }
         // 1. 从用户空间拷贝出发送数据
         let mut data = vec![0u8; len];
-        let Some(user_buf) = crate::mm::translated_user_buffer(&mm, buf, len) else {
+        let Ok(user_buf) = crate::mm::pin_user_readable(&mm, buf, len) else {
             return Errno::EFAULT.as_isize();
         };
         let mut current = 0;
@@ -42,7 +42,7 @@ pub fn sys_sendto(
         }
         let remote_ep = if dest_addr as usize != 0 {
             let sockaddr_bytes = {
-                if let Some(s) = try_translated_read(&mm, dest_addr as *const [u8; 16]) {
+                if let Ok(s) = read_user(&mm, dest_addr as *const [u8; 16]) {
                     s
                 } else {
                     return EFAULT.as_isize();
@@ -82,7 +82,7 @@ pub fn sys_sendto(
     }
 
     if let Some(raw_socket) = file.as_any().downcast_ref::<crate::net::socket::RawSocket>() {
-        let Some(user_buf) = crate::mm::translated_user_buffer(&mm, buf, len) else {
+        let Ok(user_buf) = crate::mm::pin_user_readable(&mm, buf, len) else {
             return Errno::EFAULT.as_isize();
         };
         let mut data = vec![0u8; len];
@@ -96,7 +96,7 @@ pub fn sys_sendto(
             if dest_addr.is_null() {
                 return Errno::EDESTADDRREQ.as_isize();
             }
-            let Some(sockaddr) = try_translated_read(&mm, dest_addr as *const [u8; 16]) else {
+            let Ok(sockaddr) = read_user(&mm, dest_addr as *const [u8; 16]) else {
                 return Errno::EFAULT.as_isize();
             };
             if u16::from_ne_bytes([sockaddr[0], sockaddr[1]]) != 2 {
@@ -116,7 +116,7 @@ pub fn sys_sendto(
         return len as isize;
     }
     loop {
-        let Some(user_buf) = crate::mm::translated_user_buffer(&mm, buf, len) else {
+        let Ok(user_buf) = crate::mm::pin_user_readable(&mm, buf, len) else {
             return Errno::EFAULT.as_isize();
         };
         let ret = file.write(user_buf) as isize;

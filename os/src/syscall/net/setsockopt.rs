@@ -44,7 +44,7 @@ pub fn sys_setsockopt(
             return Errno::EINVAL.as_isize();
         }
         // 从用户态读取 timeval 结构体
-        let timeval = if let Some(tv) = try_translated_read(&mm, optval as *const TimeVal) {
+        let timeval = if let Ok(tv) = read_user(&mm, optval as *const TimeVal) {
             tv
         } else {
             return Errno::EFAULT.as_isize();
@@ -70,7 +70,7 @@ pub fn sys_setsockopt(
         if optlen < core::mem::size_of::<i32>() as u32 || optval.is_null() {
             return Errno::EINVAL.as_isize();
         }
-        let prog_fd = if let Some(fd) = try_translated_read(&mm, optval as *const i32) {
+        let prog_fd = if let Ok(fd) = read_user(&mm, optval as *const i32) {
             fd
         } else {
             return Errno::EFAULT.as_isize();

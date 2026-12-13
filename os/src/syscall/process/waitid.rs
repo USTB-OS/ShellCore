@@ -75,7 +75,7 @@ pub fn sys_waitid(idtype: i32, id: i32, infop: *mut SigInfo, options: i32) -> is
                     _pad: [0; 12],
                 };
                 drop(proc_inner);
-                if try_translated_write(&mm, infop, info) {
+                if write_user(&mm, infop, info).is_ok() {
                     return 0;
                 } else {
                     return EFAULT.as_isize();
@@ -115,7 +115,7 @@ pub fn sys_waitid(idtype: i32, id: i32, infop: *mut SigInfo, options: i32) -> is
         // User-memory writes may resolve COW and obtain the current task
         // lock.  Do not hold proc_inner across that operation.
         drop(proc_inner);
-        if !try_translated_write(&mm, infop, info) {
+        if write_user(&mm, infop, info).is_err() {
             return EFAULT.as_isize();
         }
 

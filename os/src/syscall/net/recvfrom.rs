@@ -37,7 +37,7 @@ pub fn sys_recvfrom(
             if let Some((read_len, src_ep)) = udp_socket.recvfrom(&mut data) {
                 // 把数据拷贝回用户的 buf
                 if read_len > 0 {
-                    let Some(mut user_buf) = crate::mm::translated_user_buffer_mut(&mm,
+                    let Ok(mut user_buf) = crate::mm::pin_user_writable(&mm,
                         buf,
                         len,
                     ) else {
@@ -62,19 +62,19 @@ pub fn sys_recvfrom(
 
                     unsafe {
                         let mut user_len = {
-                            if let Some(ul) = crate::mm::try_translated_read(&mm, addrlen) { ul }
+                            if let Ok(ul) = crate::mm::read_user(&mm, addrlen) { ul }
                             else { return Errno::EFAULT.as_isize(); }
                         };
                         let copy_len = (user_len as usize).min(16);
                         let mut current_addr = src_addr as usize;
                         for i in 0..copy_len {
-                            if !crate::mm::try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]) {
+                            if crate::mm::write_user(&mm, current_addr as *mut u8, sockaddr_bytes[i]).is_err() {
                                 return Errno::EFAULT.as_isize();
                             }
                             current_addr += 1;
                         }
                         user_len = 16;
-                        if !crate::mm::try_translated_write(&mm, addrlen, user_len) {
+                        if crate::mm::write_user(&mm, addrlen, user_len).is_err() {
                             return Errno::EFAULT.as_isize();
                         }
                     }
@@ -102,7 +102,7 @@ pub fn sys_recvfrom(
         loop {
             net_poll();
             if let Some((read_len, source)) = raw_socket.try_recv_packet(&mut data) {
-                let Some(mut user_buf) = crate::mm::translated_user_buffer_mut(&mm, buf, len) else {
+                let Ok(mut user_buf) = crate::mm::pin_user_writable(&mm, buf, len) else {
                     return Errno::EFAULT.as_isize();
                 };
                 let mut copied = 0;
@@ -115,18 +115,18 @@ pub fn sys_recvfrom(
                     copied += copy_len;
                 }
                 if !src_addr.is_null() && !addrlen.is_null() {
-                    let Some(user_len) = try_translated_read(&mm, addrlen) else {
+                    let Ok(user_len) = read_user(&mm, addrlen) else {
                         return Errno::EFAULT.as_isize();
                     };
                     let mut sockaddr = [0u8; 16];
                     sockaddr[..2].copy_from_slice(&2u16.to_ne_bytes());
                     sockaddr[4..8].copy_from_slice(&source);
                     for (index, byte) in sockaddr[..(user_len as usize).min(16)].iter().enumerate() {
-                        if !try_translated_write(&mm, (src_addr as usize + index) as *mut u8, *byte) {
+                        if write_user(&mm, (src_addr as usize + index) as *mut u8, *byte).is_err() {
                             return Errno::EFAULT.as_isize();
                         }
                     }
-                    if !try_translated_write(&mm, addrlen, 16u32) {
+                    if write_user(&mm, addrlen, 16u32).is_err() {
                         return Errno::EFAULT.as_isize();
                     }
                 }
@@ -142,7 +142,7 @@ pub fn sys_recvfrom(
         }
     }
 
-    let Some(user_buf) = crate::mm::translated_user_buffer_mut(&mm, buf, len) else {
+    let Ok(user_buf) = crate::mm::pin_user_writable(&mm, buf, len) else {
         return Errno::EFAULT.as_isize();
     };
     let read_len = file.read(user_buf);
@@ -163,7 +163,7 @@ pub fn sys_recvfrom(
                     sockaddr_bytes[4..8].copy_from_slice(&v4.0); // IPv4
                 unsafe {
                     let mut user_len = {
-                        if let Some(ul) = try_translated_read(&mm, addrlen) {
+                        if let Ok(ul) = read_user(&mm, addrlen) {
                             ul
                         } else {
                             return EFAULT.as_isize();
@@ -173,13 +173,13 @@ pub fn sys_recvfrom(
                     let mut current_addr = src_addr as usize;
 
                     for i in 0..copy_len {
-                        if !try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]) {
+                        if write_user(&mm, current_addr as *mut u8, sockaddr_bytes[i]).is_err() {
                             return EFAULT.as_isize();
                         }
                         current_addr += 1;
                     }
                     user_len = 16;
-                    if !try_translated_write(&mm, addrlen, user_len) {
+                    if write_user(&mm, addrlen, user_len).is_err() {
                         return EFAULT.as_isize();
                     }
                 }

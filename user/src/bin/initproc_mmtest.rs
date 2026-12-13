@@ -31,6 +31,56 @@ fn mmap_anonymous(addr: usize, length: usize, flags: usize) -> isize {
     )
 }
 
+fn user_access_regression() -> i32 {
+    const SYS_CHDIR: usize = 49;
+    const SYS_NANOSLEEP: usize = 101;
+    const SYS_CLOCK_GETTIME: usize = 113;
+    const SYS_GETRANDOM: usize = 278;
+    const EFAULT: isize = -14;
+    const EINVAL: isize = -22;
+
+    let base = mmap_anonymous(0, 2 * PAGE_SIZE, MAP_PRIVATE_ANONYMOUS);
+    if base < 0 {
+        println!("USER_ACCESS_REGRESSION mmap failed ret={}", base);
+        return 1;
+    }
+    let base = base as usize;
+    let boundary = base + PAGE_SIZE;
+    // Both the timespec and its first field straddle a page boundary.
+    let ts = boundary - 3;
+    let ptr = ts as *mut [usize; 2];
+    unsafe { ptr.write_unaligned([0, 1_000_000_000]) };
+    let invalid_time = syscall(SYS_NANOSLEEP, [ts, 0, 0]);
+    let clock = syscall(SYS_CLOCK_GETTIME, [1, ts, 0]);
+    let [_, nsec] = unsafe { ptr.read_unaligned() };
+    // The NUL terminator is the first byte on the second page.
+    unsafe { ((boundary - 1) as *mut [u8; 2]).write(*b"/\0") };
+    let path = syscall(SYS_CHDIR, [boundary - 1, 0, 0]);
+    if syscall(SYSCALL_MUNMAP, [boundary, PAGE_SIZE, 0]) != 0 {
+        println!("USER_ACCESS_REGRESSION munmap failed");
+        return 1;
+    }
+    let prefix = ts as *mut [u8; 3];
+    unsafe { prefix.write(*b"///") };
+    let bad_read = syscall(SYS_NANOSLEEP, [ts, 0, 0]);
+    let bad_write = syscall(SYS_CLOCK_GETTIME, [1, ts, 0]);
+    let bad_path = syscall(SYS_CHDIR, [ts, 0, 0]);
+    let empty = syscall(SYS_GETRANDOM, [boundary, 0, 0]);
+    let unchanged = unsafe { prefix.read() } == *b"///";
+    let _ = syscall(SYSCALL_MUNMAP, [base, PAGE_SIZE, 0]);
+    if invalid_time != EINVAL || clock != 0 || nsec >= 1_000_000_000 || path != 0
+        || [bad_read, bad_write, bad_path] != [EFAULT; 3] || empty != 0 || !unchanged
+    {
+        println!(
+            "USER_ACCESS_REGRESSION failed sleep={} clock={} nsec={} path={} faults={:?} empty={} unchanged={}",
+            invalid_time, clock, nsec, path, [bad_read, bad_write, bad_path], empty, unchanged
+        );
+        return 1;
+    }
+    println!("USER_ACCESS_REGRESSION pass");
+    0
+}
+
 fn mremap_zero_copy_regression() -> i32 {
     const OLD_PAGES: usize = 2;
     const NEW_PAGES: usize = 3;
@@ -135,7 +185,7 @@ fn exercise_child_stack(round: usize) -> i32 {
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if mremap_zero_copy_regression() != 0 {
+    if user_access_regression() != 0 || mremap_zero_copy_regression() != 0 {
         return 1;
     }
 

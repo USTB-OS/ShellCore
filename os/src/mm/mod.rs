@@ -19,6 +19,7 @@ pub mod flags;
 /// mmap系统调用相关
 pub mod mmap;
 pub mod page_table;
+mod user_access;
 pub mod user_buffer;
 
 pub use crate::arch::mm::pte;
@@ -41,7 +42,11 @@ pub use crate::arch::mm::tlb::{active_tokens, running_harts, switch_mm};
 pub use crate::arch::mm::tlb::{enter_user_mm, leave_user_mm};
 #[allow(unused)]
 pub use memory_set::{MapArea, MapType, VersionedArea};
-pub use page_table::*;
+pub use page_table::{PageSize, PageTable};
+pub use user_access::{
+    pin_user_readable, pin_user_writable, prepare_user_read, prepare_user_write, read_user,
+    read_user_string, write_user, UserCStringError,
+};
 pub use user_buffer::{UserBuffer, UserBufferSegment};
 
 /// 依次确定启动内存布局，并初始化堆、页帧分配器和内核地址空间。

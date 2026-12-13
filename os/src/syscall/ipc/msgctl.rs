@@ -24,7 +24,7 @@ pub fn sys_msgctl(msqid: u32, cmd: usize, buf: usize) -> isize {
                     return EACCES.as_isize();
                 }
                 let ds = q.get_msqid_ds();
-                if !try_translated_write(&mm, buf as *mut MsqidDs, ds) {
+                if write_user(&mm, buf as *mut MsqidDs, ds).is_err() {
                     return EFAULT.as_isize();
                 }
                 0
@@ -34,7 +34,7 @@ pub fn sys_msgctl(msqid: u32, cmd: usize, buf: usize) -> isize {
         }
         // 设置状态信息
         IPC_SET => {
-            let ds = if let Some(d) = try_translated_read(&mm, buf as *const MsqidDs) {
+            let ds = if let Ok(d) = read_user(&mm, buf as *const MsqidDs) {
                 d
             } else {
                 return EFAULT.as_isize();

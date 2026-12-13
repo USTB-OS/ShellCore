@@ -11,7 +11,7 @@ pub fn sys_chroot(path: usize) -> isize {
     }
     let mm = current_user_mm();
     let path_str = {
-        if let Some(s) = crate::mm::try_translated_str(&mm, path as *const u8) {
+        if let Ok(s) = crate::mm::read_user_string(&mm, path as *const u8, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();

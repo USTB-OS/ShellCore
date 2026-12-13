@@ -15,9 +15,9 @@ pub fn sys_sched_setaffinity(pid: isize, cpusetsize: usize, mask_ptr: *const u8)
     let mut mask_bytes = [0u8; KERNEL_CPUSET_BYTES];
     let read_len = core::cmp::min(cpusetsize, KERNEL_CPUSET_BYTES);
     for i in 0..read_len {
-        match try_translated_read::<u8>(&mm, unsafe { mask_ptr.add(i) }) {
-            Some(v) => mask_bytes[i] = v,
-            None => return EFAULT.as_isize(),
+        match read_user::<u8>(&mm, unsafe { mask_ptr.add(i) }) {
+            Ok(v) => mask_bytes[i] = v,
+            Err(_) => return EFAULT.as_isize(),
         }
     }
 

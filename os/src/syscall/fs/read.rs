@@ -32,7 +32,7 @@ pub fn sys_read(fd: usize, buf: *const u8, len: usize) -> isize {
         if (status & (O_NONBLOCK | O_NDELAY)) != 0 && !file.ready_to_read() {
             return EAGAIN.as_isize();
         }
-        let Some(user_buffer) = crate::mm::translated_user_buffer_mut(&mm, buf as *mut u8, len)
+        let Ok(user_buffer) = crate::mm::pin_user_writable(&mm, buf as *mut u8, len)
         else {
             return EFAULT.as_isize();
         };

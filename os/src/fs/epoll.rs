@@ -10,9 +10,10 @@ use core::any::Any;
 
 /// Epoll 事件
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy, Debug)]
 pub struct EpollEvent {
     pub events: u32, // 监控的事件类型
+    pub _pad: u32,
     pub data: u64, // 用户传入的标识数据
 }
 

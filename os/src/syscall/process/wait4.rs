@@ -115,7 +115,7 @@ pub fn sys_wait4(pid: i32, exit_code_ptr: *mut i32, options: usize) -> isize {
                 drop(proc_inner);
                 let mm = current_user_mm();
                 //println!("[wait4] Writing exit code {} (status: {:#x}) to user space for child P{}", exit_code, status, child_pid);
-                if !try_translated_write(&mm, exit_code_ptr, status) {
+                if write_user(&mm, exit_code_ptr, status).is_err() {
                     return EFAULT.as_isize();
                 }
                 //println!("[wait4] Wrote exit code {} (status: {:#x}) to user space for child P{}", exit_code, status, child_pid);
@@ -195,7 +195,7 @@ pub fn sys_wait4(pid: i32, exit_code_ptr: *mut i32, options: usize) -> isize {
                 // 组装状态码
                 let status = (exit_code & 0xff) << 8;
                 if exit_code_ptr as usize != 0 {
-                    if !try_translated_write(proc_inner.memory_set.token(), exit_code_ptr, status) {
+                    if !write_user(proc_inner.memory_set.token(), exit_code_ptr, status) {
                         return EFAULT.as_isize();
                     }
                 }

@@ -6,8 +6,8 @@ mod prctl;
 pub use arch_prctl::sys_arch_prctl;
 pub use prctl::sys_prctl;
 
-use crate::{mm::try_translated_str, process};
-use crate::mm::try_translated_write;
+use crate::{mm::read_user_string, process};
+use crate::mm::write_user;
 use super::process::*;
 use super::errno::Errno::*;
 

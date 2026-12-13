@@ -27,7 +27,7 @@ pub fn sys_sched_getaffinity(pid: isize, cpusetsize: usize, mask_ptr: *mut u8) -
     let mm = current_user_mm();
     let bytes = allowed.to_le_bytes();
     for i in 0..KERNEL_CPUSET_BYTES {
-        if !try_translated_write(&mm, unsafe { mask_ptr.add(i) }, bytes[i]) {
+        if write_user(&mm, unsafe { mask_ptr.add(i) }, bytes[i]).is_err() {
             return EFAULT.as_isize();
         }
     }

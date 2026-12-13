@@ -48,7 +48,7 @@ pub fn sys_socketpair(domain: usize, socket_type: usize, protocol: usize, sv: *m
     let mut data = [0u8; 8];
     data[..4].copy_from_slice(&(left_fd as i32).to_ne_bytes());
     data[4..].copy_from_slice(&(right_fd as i32).to_ne_bytes());
-    if !try_translated_write(&mm, sv as *mut [u8; 8], data) {
+    if write_user(&mm, sv as *mut [u8; 8], data).is_err() {
         return Errno::EFAULT.as_isize();
     }
     0

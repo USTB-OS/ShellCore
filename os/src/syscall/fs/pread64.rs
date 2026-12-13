@@ -21,7 +21,7 @@ pub fn sys_pread64(fd: usize, buf: *mut u8, count: usize, offset: usize) -> isiz
             count,
             offset
         );
-        let Some(user_buffer) = crate::mm::translated_user_buffer_mut(&mm, buf, count) else {
+        let Ok(user_buffer) = crate::mm::pin_user_writable(&mm, buf, count) else {
             return EFAULT.as_isize();
         };
         file.pread(offset, user_buffer) as isize

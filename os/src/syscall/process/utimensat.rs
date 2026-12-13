@@ -23,7 +23,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
     };
 
     // 2. 查找目标文件并提取旧时间 (供 UTIME_OMIT 使用)
-    //    在 translated_* 调用前先提取锁内信息，然后释放锁，防止死锁
+    //    先提取锁内信息，释放锁后再访问用户内存，防止死锁
     let (target_file, target_inode, mut old_atime, mut old_mtime, ino) = {
         if path_ptr == 0 {
             // futimens 模式: path 为 NULL 时，直接操作 dirfd
@@ -71,7 +71,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
             let cwd = fs.exclusive_access().get_pwd();
 
             let path_str = {
-                if let Some(s) = try_translated_str(&mm, path_ptr as *const u8) {
+                if let Ok(s) = read_user_string(&mm, path_ptr as *const u8, USER_STRING_MAX_LEN) {
                     //warn!("sys_utimensat: translated path string: {}", s);
                     s
                 } else {
@@ -122,10 +122,10 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
         }
     };
 
-    // 3. 解析用户传入的时间数组（无锁，安全调用 translated_*）
+    // 3. 解析用户传入的时间数组
     if times_ptr != 0 {
         let times = {
-            if let Some(t) = try_translated_read(&mm, times_ptr as *const [TimeSpec; 2]) {
+            if let Ok(t) = read_user(&mm, times_ptr as *const [TimeSpec; 2]) {
                 t
             } else {
                 return EFAULT.as_isize();

@@ -81,19 +81,19 @@ pub fn sys_splice(
     let mut in_off = if off_in.is_null() {
         None
     } else {
-        match try_translated_read(&mm, off_in as *const i64) {
-            Some(v) if v >= 0 => Some(v as usize),
-            Some(_) => return EINVAL.as_isize(),
-            None => return EFAULT.as_isize(),
+        match read_user(&mm, off_in as *const i64) {
+            Ok(v) if v >= 0 => Some(v as usize),
+            Ok(_) => return EINVAL.as_isize(),
+            Err(_) => return EFAULT.as_isize(),
         }
     };
     let mut out_off = if off_out.is_null() {
         None
     } else {
-        match try_translated_read(&mm, off_out as *const i64) {
-            Some(v) if v >= 0 => Some(v as usize),
-            Some(_) => return EINVAL.as_isize(),
-            None => return EFAULT.as_isize(),
+        match read_user(&mm, off_out as *const i64) {
+            Ok(v) if v >= 0 => Some(v as usize),
+            Ok(_) => return EINVAL.as_isize(),
+            Err(_) => return EFAULT.as_isize(),
         }
     };
     //开始写入
@@ -171,7 +171,7 @@ pub fn sys_splice(
     }
 
     if let Some(v) = in_off {
-        if !try_translated_write(&mm, off_in, v as i64) {
+        if write_user(&mm, off_in, v as i64).is_err() {
             return if total == 0 {
                 EFAULT.as_isize()
             } else {
@@ -180,7 +180,7 @@ pub fn sys_splice(
         }
     }
     if let Some(v) = out_off {
-        if !try_translated_write(&mm, off_out, v as i64) {
+        if write_user(&mm, off_out, v as i64).is_err() {
             return if total == 0 {
                 EFAULT.as_isize()
             } else {

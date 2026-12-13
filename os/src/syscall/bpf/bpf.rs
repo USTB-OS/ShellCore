@@ -7,6 +7,6 @@ pub fn sys_bpf(cmd: usize, attr: *const u8, size: usize) -> isize {
         BPF_MAP_LOOKUP_ELEM => bpf_map_lookup(&mm, attr, size),//在BPF map中查找元素
         BPF_MAP_UPDATE_ELEM => bpf_map_update(&mm, attr, size),//在BPF map中更新元素
         BPF_PROG_LOAD => bpf_prog_load(&mm, attr, size),//加载BPF程序
-        _ => Errno::EINVAL.as_isize(),
-    }
+        _ => Err(Errno::EINVAL),
+    }.unwrap_or_else(|err| err.as_isize())
 }

@@ -11,7 +11,7 @@ pub fn sys_sched_getparam(pid: isize, param_ptr: *mut SchedParam) -> isize {
     };
     let sched_priority = target_task.inner_exclusive_access().sched_priority;
     let mm = current_user_mm();
-    if !try_translated_write(&mm, param_ptr, SchedParam { sched_priority }) {
+    if write_user(&mm, param_ptr, SchedParam { sched_priority }).is_err() {
         return EFAULT.as_isize();
     }
     0

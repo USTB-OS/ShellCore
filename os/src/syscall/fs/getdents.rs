@@ -62,7 +62,7 @@ pub fn sys_getdents(fd: usize, dirp: *mut u8, count: usize) -> isize {
             };
 
             loop {
-                let Some(mut bufs) = crate::mm::try_translated_byte_buffer_mut(
+                let Ok(mut bufs) = crate::mm::pin_user_writable(
                     &mm,
                     user_ptr as *mut u8,
                     request_len,
@@ -102,7 +102,7 @@ pub fn sys_getdents(fd: usize, dirp: *mut u8, count: usize) -> isize {
                     return EIO.as_isize();
                 }
                 let mut copied = 0usize;
-                for seg in bufs.iter_mut() {
+                for seg in bufs.buffers.iter_mut() {
                     if copied == n {
                         break;
                     }

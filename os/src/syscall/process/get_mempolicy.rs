@@ -22,7 +22,7 @@ pub fn sys_get_mempolicy(
     }
 
     let mm = current_user_mm();
-    if !mode.is_null() && !try_translated_write(&mm, mode, 0i32) {
+    if !mode.is_null() && write_user(&mm, mode, 0i32).is_err() {
         return EFAULT.as_isize();
     }
 
@@ -31,7 +31,7 @@ pub fn sys_get_mempolicy(
         let words = maxnode.saturating_add(word_bits - 1) / word_bits;
         for index in 0..words {
             let value = if index == 0 { 1usize } else { 0usize };
-            if !try_translated_write(&mm, unsafe { nodemask.add(index) }, value) {
+            if write_user(&mm, unsafe { nodemask.add(index) }, value).is_err() {
                 return EFAULT.as_isize();
             }
         }

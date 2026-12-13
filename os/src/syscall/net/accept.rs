@@ -90,6 +90,21 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
                 return Errno::EINTR.as_isize();
             }
         }
+        // 在安装新 fd 前固定输出缓冲区，避免持有文件表锁时触发缺页。
+        let peer_output = if let Some(ep) = remote_ep.filter(|_| !addr.is_null()) {
+            let Ok(len) = read_user(&mm, addrlen) else {
+                return EFAULT.as_isize();
+            };
+            let Ok(address) = crate::mm::pin_user_writable(&mm, addr, (len as usize).min(16)) else {
+                return EFAULT.as_isize();
+            };
+            let Ok(length) = crate::mm::pin_user_writable(&mm, addrlen.cast(), core::mem::size_of::<u32>()) else {
+                return EFAULT.as_isize();
+            };
+            Some((ep, address, length))
+        } else {
+            None
+        };
         let mut inner = files.exclusive_access();
         let new_fd = match inner.alloc_fd(task.nofile_limit()) {
             Some(idx) => idx,
@@ -127,31 +142,14 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
             status:O_RDWR as usize ,
         };
         drop(inner);
-        // 把客户端的 IP 和端口写回给 addr 指针
-        if addr as usize != 0 && addrlen as usize != 0 {
-            if let Some(ep) = remote_ep {
-                let family: u16 = 2; // AF_INET
-                let port = ep.port;
-                let mut ip = [0u8; 4];
-                let smoltcp::wire::IpAddress::Ipv4(v4) = ep.addr;
-                ip = v4.0;
-                let mut sockaddr_bytes = [0u8; 16];
-                sockaddr_bytes[0..2].copy_from_slice(&family.to_ne_bytes());
-                sockaddr_bytes[2..4].copy_from_slice(&port.to_be_bytes());
-                sockaddr_bytes[4..8].copy_from_slice(&ip);
-
-                unsafe {
-                    if let Some(user_len) = crate::mm::try_translated_read(&mm, addrlen) {
-                        let copy_len = (user_len as usize).min(16);
-                        let mut current_addr = addr as usize;
-                        for i in 0..copy_len {
-                            let _ = crate::mm::try_translated_write(&mm, current_addr as *mut u8, sockaddr_bytes[i]);
-                            current_addr += 1;
-                        }
-                        let _ = crate::mm::try_translated_write(&mm, addrlen, 16u32);
-                    }
-                }
-            }
+        if let Some((ep, mut address, mut length)) = peer_output {
+            let smoltcp::wire::IpAddress::Ipv4(ip) = ep.addr;
+            let mut sockaddr = [0u8; 16];
+            sockaddr[..2].copy_from_slice(&2u16.to_ne_bytes()); // AF_INET
+            sockaddr[2..4].copy_from_slice(&ep.port.to_be_bytes());
+            sockaddr[4..8].copy_from_slice(&ip.0);
+            address.write(&sockaddr);
+            length.write(&(sockaddr.len() as u32).to_ne_bytes());
         }
         return new_fd as isize;
     } else {

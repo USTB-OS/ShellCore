@@ -18,17 +18,11 @@ pub fn sys_clock_gettime(clock_id: usize, tp: *mut TimeSpec) -> isize {
         _ => return EINVAL.as_isize(),
     };
     let mm = current_user_mm();
-    let mut time_spec = {
-        if let Some(ts) = try_translated_read(&mm, tp) {
-            ts
-        } else {
-            return EFAULT.as_isize();
-        }
+    let time_spec = TimeSpec {
+        tv_sec: sec,
+        tv_nsec: nsec,
     };
-
-    time_spec.tv_sec = sec;
-    time_spec.tv_nsec = nsec;
-    if !try_translated_write(&mm, tp, time_spec) {
+    if write_user(&mm, tp, time_spec).is_err() {
         return EFAULT.as_isize();
     }
     0

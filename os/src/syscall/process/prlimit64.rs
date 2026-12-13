@@ -42,12 +42,12 @@ pub fn sys_prlimit64(
                 max_lmt: limit.rlim_max,
             };
             if !old_limit.is_null() {
-                if !try_translated_write(&mm, old_limit, old) {
+                if write_user(&mm, old_limit, old).is_err() {
                     return Errno::EFAULT.as_isize();
                 }
             }
             if !new_limit.is_null() {
-                let new = translated_read(&mm, new_limit);
+                let Ok(new) = read_user(&mm, new_limit) else { return EFAULT.as_isize() };
                 if new.cur_lmt > new.max_lmt || new.max_lmt > signal.rlimits().nofile.rlim_max {
                     return EINVAL.as_isize();
                 }
@@ -67,19 +67,19 @@ pub fn sys_prlimit64(
             let mut signal = signal.exclusive_access();
             let limit = signal.rlimits().fsize;
             if !old_limit.is_null() {
-                if !try_translated_write(
+                if write_user(
                     &mm,
                     old_limit,
                     Rlimit64 {
                         cur_lmt: limit.rlim_cur,
                         max_lmt: limit.rlim_max,
                     },
-                ) {
+                ).is_err() {
                     return EFAULT.as_isize();
                 }
             }
             if !new_limit.is_null() {
-                if let Some(new) = try_translated_read(&mm, new_limit) {
+                if let Ok(new) = read_user(&mm, new_limit) {
                     signal.rlimits_mut().fsize.rlim_cur = new.cur_lmt;
                     signal.rlimits_mut().fsize.rlim_max = new.max_lmt;
                 } else {
@@ -107,14 +107,14 @@ pub fn sys_prlimit64(
                     cur_lmt: target_limit.rlim_cur,
                     max_lmt: target_limit.rlim_max,
                 };
-                if !try_translated_write(&mm, old_limit, old) {
+                if write_user(&mm, old_limit, old).is_err() {
                     return EFAULT.as_isize();
                 }
             }
 
             // 如果传了 new_limit，把用户的新值更新到内核
             if !new_limit.is_null() {
-                if let Some(new) = try_translated_read(&mm, new_limit) {
+                if let Ok(new) = read_user(&mm, new_limit) {
                     target_limit.rlim_cur = new.cur_lmt;
                     target_limit.rlim_max = new.max_lmt;
                 } else {

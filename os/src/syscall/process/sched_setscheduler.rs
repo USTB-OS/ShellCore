@@ -10,7 +10,7 @@ pub fn sys_sched_setscheduler(pid: isize, policy: isize, param_ptr: *const Sched
         Err(errno) => return errno,
     };
     let mm = current_user_mm();
-    let Some(param) = try_translated_read(&mm, param_ptr) else {
+    let Ok(param) = read_user(&mm, param_ptr) else {
         return EFAULT.as_isize();
     };
     //println!("sys_sched_setscheduler: pid={}, current pid = {} , tid = {}, requested policy={}, priority={}", pid, task.process().getpid(), task.gettid(), policy, param.sched_priority);

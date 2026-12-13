@@ -128,7 +128,7 @@ impl MsgManager {
 }
 
 /// System V 消息队列描述符，对应 Linux 的 struct msqid_ds
-#[derive(Debug, Clone)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone)]
 #[repr(C)]
 pub struct MsqidDs {
     pub msg_perm: IpcPerm,     // 所有权和权限信息

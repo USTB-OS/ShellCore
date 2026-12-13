@@ -16,20 +16,23 @@ pub fn sys_sendmsg(fd: usize, msg_ptr: *const MsgHdr, _flags: i32) -> isize {
     if !file.writable() {
         return crate::syscall::errno::Errno::EBADF.as_isize();
     }
-    let msg = crate::mm::translated_read(&mm, msg_ptr);
+    let Ok(msg) = read_user(&mm, msg_ptr) else {
+        return EFAULT.as_isize();
+    };
     let mut buffers = alloc::vec::Vec::new();
     for i in 0..msg.msg_iovlen {
-        let iov_ptr = (msg.msg_iov + i * core::mem::size_of::<IoVec>()) as *const IoVec;
-        let iov = crate::mm::translated_read(&mm, iov_ptr);
-
-        if iov.iov_len > 0 {
-
-            let mut iov_bufs = crate::mm::translated_byte_buffer(&mm, iov.iov_base as *const u8, iov.iov_len);
-            buffers.append(&mut iov_bufs);
+        let iov_ptr = (msg.msg_iov as *const IoVec).wrapping_add(i);
+        let Ok(iov) = read_user(&mm, iov_ptr) else {
+            return EFAULT.as_isize();
+        };
+        if iov.iov_len == 0 {
+            continue;
         }
+        let Ok(pinned) = crate::mm::pin_user_readable(&mm, iov.iov_base as *const u8, iov.iov_len)
+        else {
+            return EFAULT.as_isize();
+        };
+        buffers.extend(pinned.buffers);
     }
-
-
-    let user_buf = crate::mm::UserBuffer::new(buffers);
-    file.write(user_buf) as isize
+    file.write(UserBuffer::new(buffers)) as isize
 }

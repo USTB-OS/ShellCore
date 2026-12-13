@@ -31,7 +31,7 @@ pub fn sys_rt_sigtimedwait(
     }
 
     let target_set_bits = {
-        if let Some(b) = try_translated_read(&mm, set_ptr) {
+        if let Ok(b) = read_user(&mm, set_ptr) {
             b
         } else {
             return EFAULT.as_isize();
@@ -42,7 +42,7 @@ pub fn sys_rt_sigtimedwait(
     let mut deadline_us: Option<usize> = None;
     if !timeout_ptr.is_null() {
         let timeout = {
-            if let Some(t) = try_translated_read(&mm, timeout_ptr) {
+            if let Ok(t) = read_user(&mm, timeout_ptr) {
                 t
             } else {
                 return EFAULT.as_isize();
@@ -85,7 +85,7 @@ pub fn sys_rt_sigtimedwait(
 
                 // 写回 info
                 if !info_ptr.is_null() {
-                    if !try_translated_write(
+                    if write_user(
                         &mm,
                         info_ptr,
                         SigInfo {
@@ -99,7 +99,7 @@ pub fn sys_rt_sigtimedwait(
                             _pad1: 0,
                             _pad: [0; 12],
                         },
-                    ) {
+                    ).is_err() {
                         return EFAULT.as_isize();
                     }
                 }

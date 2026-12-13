@@ -53,7 +53,7 @@ pub fn sys_mincore(addr: usize, len: usize, vec: *mut u8) -> isize {
     };
 
     for (index, resident) in residency.into_iter().enumerate() {
-        if !crate::mm::try_translated_write(&mm, unsafe { vec.add(index) }, resident) {
+        if crate::mm::write_user(&mm, unsafe { vec.add(index) }, resident).is_err() {
             return EFAULT.as_isize();
         }
     }

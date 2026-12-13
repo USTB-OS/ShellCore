@@ -60,9 +60,9 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
 
         for i in 0..iovcnt {
             let iov_addr = iov as usize + i * core::mem::size_of::<IoVec>();
-            let iovec: IoVec = match try_translated_read(&mm, iov_addr as *const IoVec) {
-                Some(io) => io,
-                None => {
+            let iovec: IoVec = match read_user(&mm, iov_addr as *const IoVec) {
+                Ok(io) => io,
+                Err(_) => {
                     return if total_written == 0 {
                         EFAULT.as_isize()
                     } else {
@@ -81,22 +81,7 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
                 };
             }
 
-            if !prepare_user_read(&mm, iovec.base, iovec.len) {
-                return if total_written == 0 {
-                    EFAULT.as_isize()
-                } else {
-                    total_written as isize
-                };
-            }
-
-            if nonblock && !file.ready_to_write() {
-                return if total_written == 0 {
-                    EAGAIN.as_isize()
-                } else {
-                    total_written as isize
-                };
-            }
-            let Some(user_buffer) = translated_user_buffer(&mm, iovec.base as *const u8, iovec.len)
+            let Ok(user_buffer) = pin_user_readable(&mm, iovec.base as *const u8, iovec.len)
             else {
                 return if total_written == 0 {
                     EFAULT.as_isize()
@@ -104,6 +89,13 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
                     total_written as isize
                 };
             };
+            if nonblock && !file.ready_to_write() {
+                return if total_written == 0 {
+                    EAGAIN.as_isize()
+                } else {
+                    total_written as isize
+                };
+            }
             if user_buffer.len() == 0 {
                 return if total_written == 0 {
                     EFAULT.as_isize()
@@ -146,10 +138,10 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
         }
         total_written as isize
     } else {
-        if let Some(iov) = try_translated_read(&mm, iov as *const IoVec) {
+        if let Ok(iov) = read_user(&mm, iov as *const IoVec) {
             let len = iov.len;
-            let Some(user_buffer) =
-                crate::mm::translated_user_buffer_mut(&mm, iov.base as *mut u8, len)
+            let Ok(user_buffer) =
+                crate::mm::pin_user_writable(&mm, iov.base as *mut u8, len)
             else {
                 return EFAULT.as_isize();
             };

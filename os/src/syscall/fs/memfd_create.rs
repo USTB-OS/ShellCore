@@ -38,7 +38,7 @@ pub fn sys_memfd_create(name: *const u8, flags: u32) -> isize {
         let task = current_task().unwrap();
         let mm = current_user_mm();
         let name_str = {
-            if let Some(s) = try_translated_str(&mm, name) {
+            if let Ok(s) = read_user_string(&mm, name, USER_STRING_MAX_LEN) {
                 s
             } else {
                 return EFAULT.as_isize();

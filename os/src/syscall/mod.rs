@@ -253,11 +253,13 @@ use alloc::string::String;
 use crate::net::MsgHdr;
 
 use crate::get_hart_id;
-use crate::mm::{try_translated_str, MemorySet};
+use crate::mm::{read_user_string, MemorySet};
 use crate::syscall::net::*;
 
 use crate::{fs::Stat, task::{SignalAction, current_task}};
 
+// 默认上限沿用原用户字符串读取接口。路径和 exec 参数可指定更小的限制。
+const USER_STRING_MAX_LEN: usize = 128 * 1024;
 const PATH_MAX_LEN: usize = 256;
 
 pub(crate) fn normalize_leading_dot_path(path: String) -> String {
@@ -295,55 +297,17 @@ pub(crate) fn normalize_leading_dot_path(path: String) -> String {
 
 
 pub fn translate_path(mm: &MemorySet, path: *const u8) -> Result<String, Errno> {
-    let str = try_translated_str(mm, path);
-    if let Some(s) = str {
-        if s.len() > PATH_MAX_LEN {
-            return Err(Errno::ENAMETOOLONG);
-        }
-        Ok(s)
-    } else {
-        Err(Errno::EFAULT)
+    let path = read_user_string(mm, path, USER_STRING_MAX_LEN).map_err(|_| Errno::EFAULT)?;
+    if path.len() > PATH_MAX_LEN {
+        return Err(Errno::ENAMETOOLONG);
     }
+    Ok(path)
 }
 
 #[no_mangle]
 /// handle syscall exception with `syscall_id` and other arguments
 
 pub fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
-    /*if syscall_id != SYSCALL_WRITE && syscall_id != SYSCALL_READ && syscall_id != SYSCALL_WRITEV && syscall_id != SYSCALL_READV {
-      
-   }*/
-    /*if syscall_id == SYSCALL_MMAP || syscall_id == SYSCALL_MUNMAP || syscall_id == SYSCALL_BRK {
-        
-        /*match syscall_id {
-            SYSCALL_MMAP => {
-                println!("mmap called with addr: 0x{:x}, length: 0x{:x}, prot: 0x{:x}, flags: 0x{:x}, fd: 0x{:x}, offset: 0x{:x}", 
-                    args[0], args[1], args[2], args[3], args[4], args[5]
-                );
-            },
-            SYSCALL_MUNMAP => {
-                println!("munmap called with addr: 0x{:x}, length: 0x{:x}", args[0], args[1]);
-            },
-            SYSCALL_BRK => {
-                println!("brk called with addr: 0x{:x}", args[0]);
-            },
-            _ => {}
-        }*/
-        let proc = current_task().unwrap().process();
-        let inner = proc.inner_exclusive_access();
-        for i in inner.memory_set.areas().iter() {
-            println!("before exec memory syscall mmap area: 0x{:x} - 0x{:x} ", i.get_vpn_range().get_start().0 << 12, i.get_vpn_range().get_end().0 << 12);
-        }
-    }*/
-    //println!("[kernel] >>> Ready to enter Syscall ID: {}", syscall_id);
-    /*if let Some(x) = current_task(){
-        let process = x.process();
-        let inner = process.inner_exclusive_access();
-        inner.info_map_areas();
-    }*/
-    trace!("[K] hart[{}] PID{} , called syscall {}", get_hart_id(), current_task().unwrap().pid.0, syscall_id);
-    //warn!("[K] syscall args: {:#x}, {:#x}, {:#x}, {:#x}, {:#x}, {:#x}", args[0], args[1], args[2], args[3], args[4], args[5]);
-    info!("[K] hart[{}] PID{} , TID{} called syscall {}", get_hart_id(), current_task().unwrap().getpid(), current_task().unwrap().gettid(), syscall_id);
     let ret =match syscall_id {
         SYSCALL_DUP => sys_dup(args[0]),
         SYSCALL_DUP3 => sys_dup3(args[0], args[1], args[2]),
@@ -586,41 +550,5 @@ pub fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
             Errno::ENOSYS.as_isize()
         }
     };
-    if syscall_id == SYSCALL_EXIT || syscall_id == SYSCALL_EXIT_GROUP {
-        // 进程已经退出，不需要打印日志了
-        /*println!(
-            "[K] hart[{}] PID{} , TID{} called syscall {} and exited with code {}", 
-            get_hart_id(), current_task().unwrap().getpid(), current_task().unwrap().gettid(), syscall_id, args[0] as i32
-        );*/
-    }
-    /*if ret < 0 {
-        println!(
-            "[Syscall Error] PID: {} |  TID: {} | ID: {:3} | Args: [0x{:x}, 0x{:x}, 0x{:x}, 0x{:x}, 0x{:x}] | Errno: {}", 
-            current_task().unwrap().process().pid.0, current_task().unwrap().tid.0, syscall_id, args[0], args[1], args[2], args[3], args[4], -ret
-        );
-    }*/
-    /*if syscall_id == SYSCALL_MMAP || syscall_id == SYSCALL_MUNMAP || syscall_id == SYSCALL_BRK {
-        let proc = current_task().unwrap().process();
-        let inner = proc.inner_exclusive_access();
-        if let Some(mm) = inner.mm.as_ref() {
-            let mm = mm.exclusive_access();
-            for i in mm.areas().iter() {
-                println!("after exec memory syscall mmap area: {:#x} - {:#x} ", i.get_vpn_range().get_start().0 << 12, i.get_vpn_range().get_end().0 << 12);
-            }
-        }else{
-            println!("after exec memory syscall mmap area: mm is None");
-            return ret;
-        }
-        
-    }*/
-        /*println!(
-            "[Syscall Trace] ID: {:3} | Args: [0x{:x}, 0x{:x}, 0x{:x}, 0x{:x}, 0x{:x}] | Ret: {}", 
-            syscall_id, args[0], args[1], args[2], args[3], args[4], ret
-        );*/
-    trace!("[K] hart[{}] PID{} TID{} finished syscall {} with return value {:x}", get_hart_id(), current_task().unwrap().getpid(), current_task().unwrap().gettid(), syscall_id, ret);
-    info!("[K] hart[{}] PID{} TID{} finished syscall {} with return value {:x}", get_hart_id(), current_task().unwrap().getpid(), current_task().unwrap().gettid(), syscall_id, ret);
-    if ret == Errno::EFAULT.as_isize() {
-        // println!("[K] hart[{}] PID{} syscall {} returned EFAULT", get_hart_id(), current_task().unwrap().getpid(), syscall_id);
-    }
     ret
 }

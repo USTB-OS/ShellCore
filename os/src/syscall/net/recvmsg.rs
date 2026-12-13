@@ -15,17 +15,21 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
     let fd_status = inner.fds[fd].status;
     drop(inner);
 
-    if let Some(udp_socket) = file
-        .as_any()
-        .downcast_ref::<crate::net::socket::UdpSocket>()
-    {
-        let mut msg: MsgHdr = crate::mm::translated_read(&mm, msg_ptr);
+    let udp = file.as_any().downcast_ref::<UdpSocket>();
+    if udp.is_none() && !file.readable() {
+        return EBADF.as_isize();
+    }
+    let Ok(mut msg) = read_user(&mm, msg_ptr) else {
+        return EFAULT.as_isize();
+    };
+    if let Some(udp_socket) = udp {
         let mut iovecs = alloc::vec::Vec::new();
         let mut capacity = 0usize;
         for index in 0..msg.msg_iovlen.min(1024) {
-            let iov_ptr =
-                (msg.msg_iov + index * core::mem::size_of::<IoVec>()) as *const IoVec;
-            let iov: IoVec = crate::mm::translated_read(&mm, iov_ptr);
+            let iov_ptr = (msg.msg_iov as *const IoVec).wrapping_add(index);
+            let Ok(iov) = read_user(&mm, iov_ptr) else {
+                return EFAULT.as_isize();
+            };
             capacity = capacity.saturating_add(iov.iov_len).min(65_535);
             iovecs.push(iov);
         }
@@ -50,20 +54,13 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
                 if copied == read_len {
                     break;
                 }
-                let mut user_bufs = crate::mm::translated_byte_buffer_mut(
-                    &mm,
-                    iov.iov_base as *mut u8,
-                    iov.iov_len,
-                );
-                for user_buf in user_bufs.iter_mut() {
-                    let copy_len = user_buf.len().min(read_len - copied);
-                    user_buf[..copy_len]
-                        .copy_from_slice(&packet[copied..copied + copy_len]);
-                    copied += copy_len;
-                    if copied == read_len {
-                        break;
-                    }
-                }
+                let len = iov.iov_len.min(read_len - copied);
+                let Ok(mut dst) = crate::mm::pin_user_writable(&mm, iov.iov_base as *mut u8, len)
+                else {
+                    return EFAULT.as_isize();
+                };
+                dst.write(&packet[copied..copied + len]);
+                copied += len;
             }
 
             if msg.msg_name != 0 {
@@ -73,85 +70,56 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
                 let smoltcp::wire::IpAddress::Ipv4(ipv4) = src_ep.addr;
                 sockaddr[4..8].copy_from_slice(&ipv4.0);
                 let name_len = (msg.msg_namelen as usize).min(sockaddr.len());
-                let mut name_bufs = crate::mm::translated_byte_buffer_mut(
-                    &mm,
-                    msg.msg_name as *mut u8,
-                    name_len,
-                );
-                let mut name_copied = 0usize;
-                for name_buf in name_bufs.iter_mut() {
-                    let copy_len = name_buf.len().min(name_len - name_copied);
-                    name_buf[..copy_len]
-                        .copy_from_slice(&sockaddr[name_copied..name_copied + copy_len]);
-                    name_copied += copy_len;
-                }
+                let Ok(mut dst) =
+                    crate::mm::pin_user_writable(&mm, msg.msg_name as *mut u8, name_len)
+                else {
+                    return EFAULT.as_isize();
+                };
+                dst.write(&sockaddr[..name_len]);
                 msg.msg_namelen = 16;
             } else {
                 msg.msg_namelen = 0;
             }
             msg.msg_flags = 0;
-            crate::mm::translated_write(&mm, msg_ptr, msg);
+            if write_user(&mm, msg_ptr, msg).is_err() {
+                return EFAULT.as_isize();
+            }
             return read_len as isize;
         }
     }
 
-    if !file.readable() {
-        return crate::syscall::errno::Errno::EBADF.as_isize();
-    }
-
-
-
-    // 1. 读出 MsgHdr 控制结构
-    let mut msg = crate::mm::translated_read(&mm, msg_ptr);
-
-    // 2. 遍历提取用户的读缓冲 (IoVec)
     let mut buffers = alloc::vec::Vec::new();
     for i in 0..msg.msg_iovlen {
-        let iov_ptr = (msg.msg_iov + i * core::mem::size_of::<IoVec>()) as *const IoVec;
-        let iov = crate::mm::translated_read(&mm, iov_ptr);
-
-        if iov.iov_len > 0 {
-
-            let mut iov_bufs = crate::mm::translated_byte_buffer_mut(&mm, iov.iov_base as *mut u8, iov.iov_len);
-            buffers.append(&mut iov_bufs);
+        let iov_ptr = (msg.msg_iov as *const IoVec).wrapping_add(i);
+        let Ok(iov) = read_user(&mm, iov_ptr) else {
+            return EFAULT.as_isize();
+        };
+        if iov.iov_len == 0 {
+            continue;
         }
+        let Ok(pinned) = crate::mm::pin_user_writable(&mm, iov.iov_base as *mut u8, iov.iov_len)
+        else {
+            return EFAULT.as_isize();
+        };
+        buffers.extend(pinned.buffers);
     }
-
-
-    let user_buf = crate::mm::UserBuffer::new(buffers);
-    let read_len = file.read(user_buf);
-
-    if read_len > 0 && msg.msg_name != 0 && msg.msg_namelen >= 12 {
-        // 构造合法的 sockaddr_nl
-        if file.as_any().is::<StandardNetlinkSocket>(){
+    let read_len = file.read(UserBuffer::new(buffers));
+    if read_len > 0
+        && msg.msg_name != 0
+        && msg.msg_namelen >= 12
+        && file.as_any().is::<StandardNetlinkSocket>()
+    {
         let mut sa_nl = [0u8; 12];
-        sa_nl[0..2].copy_from_slice(&16u16.to_ne_bytes()); // nl_family = AF_NETLINK
-        sa_nl[4..8].copy_from_slice(&0u32.to_ne_bytes());  // nl_pid = 0
-
-        // 安全地将 12 字节写入用户态提供的 msg_name 指针
-        let mut name_bufs = crate::mm::translated_byte_buffer_mut(&mm, msg.msg_name as *mut u8, 12);
-        let mut current = 0;
-        for buf in name_bufs.iter_mut() {
-            let copy_len = buf.len().min(12 - current);
-            buf[..copy_len].copy_from_slice(&sa_nl[current..current + copy_len]);
-            current += copy_len;
-            if current == 12 { break; }
-        }
-
-        // 更新实际写回的名字长度
+        sa_nl[0..2].copy_from_slice(&16u16.to_ne_bytes()); // AF_NETLINK
         msg.msg_namelen = 12;
-        crate::mm::translated_write(&mm, msg_ptr, msg);
+        if write_user(&mm, msg.msg_name as *mut [u8; 12], sa_nl).is_err()
+            || write_user(&mm, msg_ptr, msg).is_err()
+        {
+            return EFAULT.as_isize();
         }
     }
-
-    // 如果读不到数据，返回 EAGAIN 让应用层重试
-    if read_len == 0 {
-        if (_flags & 0x40) != 0 { // MSG_DONTWAIT
-            return EAGAIN.as_isize();
-        } else {
-
-            return 0;
-        }
+    if read_len == 0 && (_flags & 0x40) != 0 {
+        return EAGAIN.as_isize();
     }
     read_len as isize
 }

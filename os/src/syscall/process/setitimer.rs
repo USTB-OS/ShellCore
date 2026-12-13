@@ -12,7 +12,7 @@ pub fn sys_setitimer(which: usize, new_value: usize, old_value: usize) -> isize 
         return EFAULT.as_isize();
     }
     let new_timer = {
-        if let Some(t) = try_translated_read(&mm, new_value as *const ITimerVal) {
+        if let Ok(t) = read_user(&mm, new_value as *const ITimerVal) {
             t
         } else {
             return EFAULT.as_isize();
@@ -31,7 +31,7 @@ pub fn sys_setitimer(which: usize, new_value: usize, old_value: usize) -> isize 
     if old_value != 0 {
         // 读取修改后写回
         let mut old_timer = {
-            if let Some(t) = try_translated_read(&mm, old_value as *mut ITimerVal) {
+            if let Ok(t) = read_user(&mm, old_value as *mut ITimerVal) {
                 t
             } else {
                 return EFAULT.as_isize();
@@ -42,7 +42,7 @@ pub fn sys_setitimer(which: usize, new_value: usize, old_value: usize) -> isize 
         old_timer.it_value.usec = (remain_ms % 1000) * 1000;
         old_timer.it_interval = TimeVal { sec: 0, usec: 0 };
 
-        if !try_translated_write(&mm, old_value as *mut ITimerVal, old_timer) {
+        if write_user(&mm, old_value as *mut ITimerVal, old_timer).is_err() {
             return EFAULT.as_isize();
         }
     }

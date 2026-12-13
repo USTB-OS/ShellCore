@@ -22,7 +22,7 @@ pub fn sys_pwrite64(fd: usize, buf: *const u8, count: usize, offset: usize) -> i
             count,
             offset
         );
-        let Some(user_buffer) = crate::mm::translated_user_buffer(&mm, buf, count) else {
+        let Ok(user_buffer) = crate::mm::pin_user_readable(&mm, buf, count) else {
             return EFAULT.as_isize();
         };
         file.write_at(offset, user_buffer) as isize

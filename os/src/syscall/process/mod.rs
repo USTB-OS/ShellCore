@@ -213,9 +213,9 @@ use core::sync::atomic::{AtomicI32, Ordering};
 use core::{panic, result};
 
 use crate::lazy_static;
+use crate::syscall::USER_STRING_MAX_LEN;
 use crate::mm::{
-    prepare_user_read, prepare_user_write, translated_read, try_translated_read,
-    try_translated_str, try_translated_str_with_limit, try_translated_write, UserCStringError,
+    prepare_user_write, read_user, read_user_string, write_user, UserCStringError,
 };
 use crate::net::socket::TcpSocket;
 use crate::net::socket::UdpSocket;
@@ -276,7 +276,7 @@ pub(crate) fn clear_child_tid_and_wake(mm: &MemorySet, clear_child_tid: usize) {
 
     // Clear first. This may populate a lazy anonymous page or resolve COW, but
     // the futex key itself is virtual for private mappings and remains stable.
-    if !try_translated_write(mm, clear_child_tid as *mut u32, 0u32) {
+    if write_user(mm, clear_child_tid as *mut u32, 0u32).is_err() {
         error!(
             "[CLEAR_CHILD_TID] failed to clear va={:#x}",
             clear_child_tid,
@@ -308,10 +308,7 @@ pub use crate::process::timer::{
 };
 pub use crate::{
     fs::*,
-    mm::{
-        mmap, translated_byte_buffer, translated_byte_buffer_mut, translated_str,
-        translated_user_buffer, translated_write, MemorySet, PageTable, UserBuffer, VirtAddr,
-    },
+    mm::{mmap, MemorySet, PageTable, UserBuffer, VirtAddr},
     process::{
         registry::*,
         task::{
@@ -331,7 +328,7 @@ pub use alloc::{
 
 use crate::syscall::epoll::{EpollEvent, EpollFile, EventFile};
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy)]
 pub struct Termios {
     pub c_iflag: u32,
     pub c_oflag: u32,
@@ -341,7 +338,7 @@ pub struct Termios {
     pub c_cc: [u8; 19], // 控制字符数组
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Clone, Copy)]
 pub struct Winsize {
     pub ws_row: u16,    // 行数
     pub ws_col: u16,    // 列数
@@ -350,7 +347,7 @@ pub struct Winsize {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Clone, Copy)]
 pub struct Tms {
     pub tms_utime: usize,  // 用户态时间
     pub tms_stime: usize,  // 内核态时间
@@ -358,6 +355,7 @@ pub struct Tms {
     pub tms_cstime: usize, // 子进程内核态时间
 }
 
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes)]
 #[repr(C)]
 pub struct UtsName {
     pub sysname: [u8; 65],
@@ -377,6 +375,7 @@ fn fill_uts_field(dest: &mut [u8; 65], src: &[u8]) {
     }
 }
 
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes)]
 #[repr(C)]
 pub struct PollFd {
     pub fd: i32,      // 监视的文件描述符
@@ -456,6 +455,7 @@ const LOOP_CONFIGURE: u32 = 0x4C0A;
 
 const BLKGETSIZE64: u32 = 0x80081272; // BLKGETSIZE64
 
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable)]
 #[repr(C)]
 struct LoopInfo64 {
     lo_device: u64,
@@ -473,7 +473,7 @@ struct LoopInfo64 {
     lo_init: [u64; 2],
 }
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy, Default)]
 pub struct IfReq {
     // 网卡名称
     pub ifr_name: [u8; 16],
@@ -482,7 +482,7 @@ pub struct IfReq {
 }
 
 #[repr(C)]
-#[derive(Debug)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug)]
 pub struct Sysinfo {
     pub uptime: isize,     // 启动到现在经过的秒数
     pub loads: [usize; 3], // 1, 5, 15 分钟的平均负载
@@ -494,6 +494,7 @@ pub struct Sysinfo {
     pub freeswap: usize,   // 交换空间剩余大小
     pub procs: u16,        // 当前进程数
     pub pad: u16,          // 结构体对齐填充
+    pub _pad_high: u32,
     pub totalhigh: usize,  // 高端内存大小
     pub freehigh: usize,   // 高端内存剩余大小
     pub mem_unit: u32,     // 内存单位（比如 1 表示以 byte 为单位计算）
@@ -504,7 +505,7 @@ pub struct Sysinfo {
 const CSIGNAL: usize = 0xff;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(zerocopy::FromBytes, Clone, Copy, Default)]
 pub struct CloneArgs {
     pub flags: u64,
     pub pidfd: u64,
@@ -520,7 +521,7 @@ pub struct CloneArgs {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(zerocopy::FromBytes, Clone, Copy, Default)]
 struct CloneArgsV0 {
     flags: u64,
     pidfd: u64,
@@ -533,7 +534,7 @@ struct CloneArgsV0 {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(zerocopy::FromBytes, Clone, Copy, Default)]
 struct CloneArgsV1 {
     flags: u64,
     pidfd: u64,
@@ -705,19 +706,7 @@ fn nanosleep_impl(req: &TimeSpec, rem: *mut TimeSpec) -> isize {
 
             // 如果用户传入了 rem 指针，把剩下的时间写进去
             if rem as usize != 0 {
-                let mut rem_spec = {
-                    if let Some(ts) = try_translated_read(&mm, rem) {
-                        ts
-                    } else {
-                        return EFAULT.as_isize();
-                    }
-                };
-                let remaining = ns_to_timespec(rem_ns);
-                rem_spec.tv_sec = remaining.tv_sec;
-                rem_spec.tv_nsec = remaining.tv_nsec;
-                if try_translated_write(&mm, rem, rem_spec) {
-                    ()
-                } else {
+                if write_user(&mm, rem, ns_to_timespec(rem_ns)).is_err() {
                     return EFAULT.as_isize();
                 }
             }
@@ -758,7 +747,7 @@ fn install_temporary_signal_mask(
     }
 
     let mm = current_user_mm();
-    let Some(mask_bits) = try_translated_read(&mm, sigmask_ptr as *const usize) else {
+    let Ok(mask_bits) = read_user(&mm, sigmask_ptr as *const usize) else {
         return Err(EFAULT.as_isize());
     };
     let mut temporary_mask = SignalFlags::from_bits_truncate(mask_bits as u64);
@@ -850,7 +839,7 @@ fn ppoll_collect_ready(
         let Some(pollfd_ptr) = pollfd_user_ptr(ufds_ptr, index) else {
             return Err(EFAULT.as_isize());
         };
-        let Some(mut pollfd) = try_translated_read(mm, pollfd_ptr) else {
+        let Ok(mut pollfd) = read_user(mm, pollfd_ptr) else {
             return Err(EFAULT.as_isize());
         };
         pollfd.revents = 0;
@@ -862,7 +851,7 @@ fn ppoll_collect_ready(
             let Some(file) = file else {
                 pollfd.revents = POLLNVAL;
                 ready_count += 1;
-                if !try_translated_write(mm, pollfd_ptr, pollfd) {
+                if write_user(mm, pollfd_ptr, pollfd).is_err() {
                     return Err(EFAULT.as_isize());
                 }
                 continue;
@@ -889,7 +878,7 @@ fn ppoll_collect_ready(
             }
         }
 
-        if !try_translated_write(mm, pollfd_ptr, pollfd) {
+        if write_user(mm, pollfd_ptr, pollfd).is_err() {
             return Err(EFAULT.as_isize());
         }
     }
@@ -1172,7 +1161,7 @@ fn write_epoll_events(
         let Some(event_ptr) = events_ptr.checked_add(offset) else {
             return EFAULT.as_isize();
         };
-        if !try_translated_write(mm, event_ptr as *mut EpollEvent, *event) {
+        if write_user(mm, event_ptr as *mut EpollEvent, *event).is_err() {
             return EFAULT.as_isize();
         }
     }
@@ -1232,14 +1221,14 @@ fn epoll_pwait_common(
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::FromBytes, Clone, Copy)]
 struct EpollPwait2TimeSpec {
     tv_sec: i64,
     tv_nsec: i64,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy)]
 pub struct SchedParam {
     pub sched_priority: i32,
 }
@@ -1265,7 +1254,7 @@ const SIG_BLOCK: usize = 0;
 const SIG_UNBLOCK: usize = 1;
 const SIG_SETMASK: usize = 2;
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug, Clone, Copy, Default)]
 pub struct Rusage {
     pub ru_utime: TimeVal,  // 用户态运行时间
     pub ru_stime: TimeVal,  // 内核态运行时间
@@ -1295,7 +1284,7 @@ fn check_sigaction_error(signal: SignalFlags) -> bool {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug, Clone, Copy)]
 pub struct SigInfo {
     pub si_signo: i32, // 信号编号
     pub si_errno: i32, // 错误码
@@ -1326,7 +1315,7 @@ const FUTEX_CMD_MASK: i32 = !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
 /// RISC-V硬件探测系统调用的用户态ABI。
 #[cfg(target_arch = "riscv64")]
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Clone, Copy)]
 pub struct RiscvHwprobe {
     pub key: i64,
     pub value: u64,

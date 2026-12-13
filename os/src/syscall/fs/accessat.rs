@@ -3,7 +3,7 @@ use super::*;
 pub fn sys_accessat(dirfd: isize, path: *const u8, mode: u32, _flags: u32) -> isize {
     let task = current_task().unwrap();
     let mm = current_user_mm();
-    let path_str = normalize_leading_dot_path(if let Some(s) = try_translated_str(&mm, path) {
+    let path_str = normalize_leading_dot_path(if let Ok(s) = read_user_string(&mm, path, USER_STRING_MAX_LEN) {
         s
     } else {
         return EFAULT.as_isize();

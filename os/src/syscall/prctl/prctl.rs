@@ -7,7 +7,7 @@ pub fn sys_prctl(option: usize, _arg2: usize, _arg3: usize, _arg4: usize, _arg5:
     match option {
         PR_SETNAME => {
             // 将名称写入当前线程的 comm 字段。
-            let name = if let Some(name) = try_translated_str(&mm, _arg2 as *const u8) {
+            let name = if let Ok(name) = read_user_string(&mm, _arg2 as *const u8, crate::syscall::USER_STRING_MAX_LEN) {
                 name
             } else {
                 return -EINVAL;
@@ -30,7 +30,7 @@ pub fn sys_prctl(option: usize, _arg2: usize, _arg3: usize, _arg4: usize, _arg5:
             let mut out = [0u8; 16];
             let copy_len = name.iter().position(|byte| *byte == 0).unwrap_or(name.len());
             out[..copy_len].copy_from_slice(&name[..copy_len]);
-            if !try_translated_write(&mm, _arg2 as *mut [u8; 16], out){
+            if write_user(&mm, _arg2 as *mut [u8; 16], out).is_err(){
                 return EFAULT.as_isize();
             };
             0

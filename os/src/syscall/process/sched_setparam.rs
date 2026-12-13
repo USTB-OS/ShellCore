@@ -10,7 +10,7 @@ pub fn sys_sched_setparam(pid: isize, param_ptr: *const SchedParam) -> isize {
         Err(errno) => return errno,
     };
     let mm = current_user_mm();
-    let Some(param) = try_translated_read(&mm, param_ptr) else {
+    let Ok(param) = read_user(&mm, param_ptr) else {
         return EFAULT.as_isize();
     };
     let policy = target_task.inner_exclusive_access().sched_policy;

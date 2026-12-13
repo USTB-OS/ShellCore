@@ -7,7 +7,7 @@ pub fn sys_sigaltstack(new_stack: *const SignalAltStack, old_stack: *mut SignalA
     let requested = if new_stack.is_null() {
         None
     } else {
-        let Some(stack) = try_translated_read(&mm, new_stack) else {
+        let Ok(stack) = read_user(&mm, new_stack) else {
             return EFAULT.as_isize();
         };
         Some(stack)
@@ -20,7 +20,7 @@ pub fn sys_sigaltstack(new_stack: *const SignalAltStack, old_stack: *mut SignalA
     };
 
     if !old_stack.is_null()
-        && !try_translated_write(&mm, old_stack, current.status_for_sp(current_sp))
+        && write_user(&mm, old_stack, current.status_for_sp(current_sp)).is_err()
     {
         return EFAULT.as_isize();
     }

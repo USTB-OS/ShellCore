@@ -6,7 +6,7 @@ pub fn sys_fremovexattr(_fd: isize, _name: *const u8) -> isize {
         String::new()
     } else {
         let mm = current_user_mm();
-        if let Some(s) = try_translated_str(&mm, _name) {
+        if let Ok(s) = read_user_string(&mm, _name, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();

@@ -21,7 +21,7 @@ pub fn sys_bind(fd: usize, addr: *const u8, _addr_len: usize) -> isize {
     if let Some(udp_socket) = file.as_any().downcast_ref::<crate::net::socket::UdpSocket>() {
         // 从 addr 中安全读取端口信息
         let mut port = {
-            if let Some(p) = try_translated_read(&mm, (addr as usize + 2) as *const u16) {
+            if let Ok(p) = read_user(&mm, (addr as usize + 2) as *const u16) {
                 u16::from_be(p)
             } else {
                 return EFAULT.as_isize();
@@ -37,7 +37,7 @@ pub fn sys_bind(fd: usize, addr: *const u8, _addr_len: usize) -> isize {
     if let Some(socket) = file.as_any().downcast_ref::<TcpSocket>() {
         // 1. 从用户态读取 16 字节的 sockaddr_in
         let sockaddr = {
-            if let Some(s) = try_translated_read(&mm, addr as *const [u8; 16]) {
+            if let Ok(s) = read_user(&mm, addr as *const [u8; 16]) {
                 s
             } else {
                 return EFAULT.as_isize();

@@ -13,7 +13,7 @@ pub fn sys_fchownat(dirfd: isize, path_ptr: *const u8, owner: u32, group: u32) -
         group
     );
     let path = {
-        if let Some(s) = try_translated_str(&mm, path_ptr) {
+        if let Ok(s) = read_user_string(&mm, path_ptr, USER_STRING_MAX_LEN) {
             s
         } else {
             return EFAULT.as_isize();

@@ -6,7 +6,7 @@ pub mod shm;
 pub mod namespace;
 
 /// System V IPC 权限信息
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct IpcPerm {
     pub key: i32,
@@ -18,6 +18,7 @@ pub struct IpcPerm {
     pub __pad1: u16,
     pub seq: u16,
     pub __pad2: u16,
+    pub __pad3: u32,
     pub __unused1: u64,
     pub __unused2: u64,
 }

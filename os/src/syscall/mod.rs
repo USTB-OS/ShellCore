@@ -6,9 +6,8 @@
 //! U-mode' exception, which is handled as one of the cases in
 //! [`crate::trap::trap_handler`].
 //!
-//! For clarity, each single syscall is implemented as its own function, named
-//! `sys_` then the name of the syscall. You can find functions like this in
-//! submodules, and you should also implement syscalls this way.
+//! Each handler lives in `<subsystem>/<name>.rs` and defines only `sys_<name>`.
+//! The subsystem's `mod.rs` re-exports its handlers and holds shared helpers.
 
 /// dup syscall
 const EPOLL_CTL_ADD: i32 = 1;
@@ -353,7 +352,7 @@ pub fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_CLOSE => sys_close(args[0]),
         SYSCALL_FLOCK => sys_flock(args[0], args[1]),
         SYSCALL_ACCESSAT => sys_accessat(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as u32),
-        SYSCALL_FACCESSAT2 => sys_accessat(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as u32),
+        SYSCALL_FACCESSAT2 => sys_faccessat2(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as u32),
         SYSCALL_PIPE => sys_pipe(args[0] as *mut usize, args[1]),
         SYSCALL_LINKAT => sys_linkat(args[1] as *const u8, args[3] as *const u8),
         SYSCALL_FCHMOD => sys_fchmod(args[0], args[1] as u32),

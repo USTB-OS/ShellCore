@@ -1,0 +1,460 @@
+use super::*;
+
+/// ioctl
+/// io设备控制系统调用
+/// 虽然loop设备驱动实现好了，但这里部分loop设备操作是伪实现的
+pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
+    //warn!("kernel: sys_ioctl: fd={}, request=0x{:x}, argp=0x{:x}", fd, request, argp);
+    let task = current_task().unwrap();
+    let files = task.inner_exclusive_access().files.clone();
+    let fd_table = files.exclusive_access().fds.clone();
+    // fd合法性检查
+    if fd >= fd_table.len() || fd_table[fd].file.is_none() {
+        return EBADF.as_isize();
+    }
+    let file = fd_table[fd].file.as_ref().unwrap();
+    // TTY 属性属于打开的文件对象，而不属于 fd 数字。dup2(pipe, 1) 后 fd 1
+    // 已经是 Pipe，必须让 TCGETS 返回 ENOTTY，否则 isatty(1) 会误报为真，
+    // BusyBox ls 会向管道输出多列内容，使 `ls | wc -l` 得到错误计数。
+    let mut is_tty = file.as_any().is::<crate::fs::Stdin>()
+        || file.as_any().is::<crate::fs::Stdout>()
+        || file.as_any().is::<crate::fs::Stderr>();
+    if !is_tty {
+        if let Some(dentry) = file.get_dentry() {
+            // 设备节点名包含 tty 或 console 时视为终端。
+            let name = dentry.name();
+            if name.contains("tty") || name.contains("console") {
+                is_tty = true;
+            }
+        }
+    }
+    let mm = current_user_mm();
+    match request as u32 {
+        TCGETS => {
+            if !is_tty {
+                warn!("[kernel] sys_ioctl: TCGETS request on non-tty fd {}", fd);
+                return ENOTTY.as_isize();
+            }
+            // 返回全局存储的 termios（ECHO 等标志由它控制）
+            let t = crate::console::get_termios();
+            let termios = Termios {
+                c_iflag: t.c_iflag,
+                c_oflag: t.c_oflag,
+                c_cflag: t.c_cflag,
+                c_lflag: t.c_lflag,
+                c_line: t.c_line,
+                c_cc: t.c_cc,
+            };
+            if argp != 0 {
+                if !try_translated_write(&mm, argp as *mut Termios, termios) {
+                    return EFAULT.as_isize();
+                }
+                0 // 成功
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+        TIOCGPGRP => {
+            if !is_tty {
+                warn!("[kernel] sys_ioctl: TIOCGPGRP on non-tty fd {}", fd);
+                return ENOTTY.as_isize();
+            }
+            if argp == 0 {
+                return EFAULT.as_isize();
+            }
+            let foreground_pgrp = tty_foreground_pgrp();
+            let pgrp = if foreground_pgrp == 0 {
+                task.inner_exclusive_access().pgid as i32
+            } else {
+                foreground_pgrp
+            };
+            if !try_translated_write(&mm, argp as *mut i32, pgrp) {
+                return EFAULT.as_isize();
+            }
+            0
+        }
+        TIOCSPGRP => {
+            if !is_tty {
+                warn!("[kernel] sys_ioctl: TIOCSPGRP on non-tty fd {}", fd);
+                return ENOTTY.as_isize();
+            }
+            if argp == 0 {
+                return EFAULT.as_isize();
+            }
+            let Some(new_pgrp) = try_translated_read(&mm, argp as *const i32) else {
+                return EFAULT.as_isize();
+            };
+            if new_pgrp <= 0 {
+                return EINVAL.as_isize();
+            }
+            set_tty_foreground_pgrp(new_pgrp);
+            0
+        }
+
+        TIOCSCTTY => {
+            if !is_tty {
+                return ENOTTY.as_isize();
+            }
+            // 申请将当前终端设为控制终端返回成功
+            0
+        }
+        TIOCGWINSZ => {
+            if !is_tty {
+                warn!(
+                    "[kernel] sys_ioctl: TIOCGWINSZ request on non-tty fd {}",
+                    fd
+                );
+                return ENOTTY.as_isize();
+            }
+            let winsize = Winsize {
+                ws_row: 24,
+                ws_col: 80,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            if argp != 0 {
+                if !try_translated_write(&mm, argp as *mut Winsize, winsize) {
+                    return EFAULT.as_isize();
+                }
+                0 // 成功
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+        FIONBIO => {
+            let Some(nonblocking) = try_translated_read(&mm, argp as *const i32) else {
+                return EFAULT.as_isize();
+            };
+            const O_NONBLOCK: usize = 0o4000;
+            let mut fd_table = files.exclusive_access();
+            if nonblocking != 0 {
+                fd_table.fds[fd].status |= O_NONBLOCK;
+            } else {
+                fd_table.fds[fd].status &= !O_NONBLOCK;
+            }
+            0
+        }
+        RTC_RD_TIME => {
+            // 获取硬件时间并写给用户
+            let time_ms = get_time_ms();
+            let sec = (time_ms / 1000) as i32;
+            let rtc_time = RtcTime {
+                tm_sec: sec % 60,
+                tm_min: (sec / 60) % 60,
+                tm_hour: (sec / 3600) % 24,
+                tm_mday: 1,
+                tm_mon: 0,
+                tm_year: 126,
+                tm_wday: 0,
+                tm_yday: 0,
+                tm_isdst: 0,
+            };
+            if argp != 0 {
+                if !try_translated_write(&mm, argp as *mut RtcTime, rtc_time) {
+                    return EFAULT.as_isize();
+                }
+                0
+            } else {
+                EFAULT.as_isize() // 指针错误
+            }
+        }
+        LOOP_CTL_GET_FREE => {
+            let manager = &crate::drivers::loopdev::LOOP_DEVICE_MANAGER;
+            let free_id = manager.get_free_id();
+            if free_id != -1 {
+                free_id
+            } else {
+                EBUSY.as_isize()
+            }
+        }
+        LOOP_SET_FD => {
+            let backend_fd = argp;
+            if backend_fd >= fd_table.len() || fd_table[backend_fd].file.is_none() {
+                return EBADF.as_isize();
+            }
+            let backend_file = fd_table[backend_fd].file.as_ref().unwrap();
+            let backend_inode = match backend_file.get_dentry() {
+                Some(d) => d.inode.clone(),
+                None => return EINVAL.as_isize(),
+            };
+
+            let loop_file = fd_table[fd].file.as_ref().unwrap();
+            let dentry = match loop_file.get_dentry() {
+                Some(d) => d,
+                None => return EINVAL.as_isize(),
+            };
+
+            let mut target_id = None;
+            if let Some(id_str) = dentry.name().strip_prefix("loop") {
+                if let Ok(id) = id_str.parse::<usize>() {
+                    target_id = Some(id);
+                }
+            }
+
+            if let Some(id) = target_id {
+                if crate::drivers::loopdev::LOOP_DEVICE_MANAGER
+                    .set_backing_file(id, Some(backend_inode))
+                {
+                    0
+                } else {
+                    EINVAL.as_isize()
+                }
+            } else {
+                EINVAL.as_isize()
+            }
+        }
+        LOOP_CLR_FD => {
+            let loop_file = fd_table[fd].file.as_ref().unwrap();
+            let dentry = match loop_file.get_dentry() {
+                Some(d) => d,
+                None => return EINVAL.as_isize(),
+            };
+
+            let mut target_id = None;
+            if let Some(id_str) = dentry.name().strip_prefix("loop") {
+                if let Ok(id) = id_str.parse::<usize>() {
+                    target_id = Some(id);
+                }
+            }
+            if let Some(id) = target_id {
+                if crate::drivers::loopdev::LOOP_DEVICE_MANAGER.set_backing_file(id, None) {
+                    0
+                } else {
+                    EINVAL.as_isize()
+                }
+            } else {
+                EINVAL.as_isize()
+            }
+        }
+        LOOP_GET_STATUS64 => {
+            let loop_file = fd_table[fd].file.as_ref().unwrap();
+            let dentry = match loop_file.get_dentry() {
+                Some(d) => d,
+                None => return EINVAL.as_isize(),
+            };
+            let mut target_id = None;
+            if let Some(id_str) = dentry.name().strip_prefix("loop") {
+                if let Ok(id) = id_str.parse::<usize>() {
+                    target_id = Some(id);
+                }
+            }
+            if let Some(id) = target_id {
+                if let Some((offset, size)) =
+                    crate::drivers::loopdev::LOOP_DEVICE_MANAGER.get_info(id)
+                {
+                    if argp != 0 {
+                        let mut info = LoopInfo64 {
+                            lo_device: 0,
+                            lo_inode: 0,
+                            lo_rdevice: 0,
+                            lo_offset: offset as u64,
+                            lo_sizelimit: size as u64,
+                            lo_number: 0,
+                            lo_encrypt_type: 0,
+                            lo_encrypt_key_size: 0,
+                            lo_flags: 0,
+                            lo_file_name: [0; 64],
+                            lo_crypt_name: [0; 64],
+                            lo_encrypt_key: [0; 32],
+                            lo_init: [0; 2],
+                        };
+                        if !try_translated_write(&mm, argp as *mut LoopInfo64, info) {
+                            return EFAULT.as_isize();
+                        }
+                        0
+                    } else {
+                        EFAULT.as_isize()
+                    }
+                } else {
+                    ENXIO.as_isize()
+                }
+            } else {
+                ENOTTY.as_isize()
+            }
+        }
+        BLKGETSIZE64 => {
+            let loop_file = fd_table[fd].file.as_ref().unwrap();
+            let dentry = match loop_file.get_dentry() {
+                Some(d) => d,
+                None => return EINVAL.as_isize(),
+            };
+            let mut target_id = None;
+            if let Some(id_str) = dentry.name().strip_prefix("loop") {
+                if let Ok(id) = id_str.parse::<usize>() {
+                    target_id = Some(id);
+                }
+            }
+            if let Some(id) = target_id {
+                if let Some((_, size)) = crate::drivers::loopdev::LOOP_DEVICE_MANAGER.get_info(id) {
+                    if argp != 0 {
+                        if !try_translated_write(&mm, argp as *mut u64, size as u64) {
+                            return EFAULT.as_isize();
+                        }
+                        0
+                    } else {
+                        EFAULT.as_isize()
+                    }
+                } else {
+                    EINVAL.as_isize()
+                }
+            } else {
+                EINVAL.as_isize()
+            }
+        }
+        LOOP_SET_STATUS64 | LOOP_SET_STATUS => 0,
+        LOOP_SET_BLOCK_SIZE => {
+            let bs = argp;
+            if bs < 512 || bs > 4096 || bs.count_ones() != 1 {
+                return EINVAL.as_isize();
+            }
+            0
+        }
+        LOOP_CONFIGURE => {
+            let fd = {
+                if let Some(f) = try_translated_read(&mm, argp as *const i32) {
+                    f
+                } else {
+                    return EFAULT.as_isize();
+                }
+            };
+            let bs = {
+                if let Some(b) = try_translated_read(&mm, (argp + 4) as *const u32) {
+                    b as usize
+                } else {
+                    return EFAULT.as_isize();
+                }
+            };
+            if fd < 0 {
+                return EBADF.as_isize();
+            }
+            if bs > 0 && (bs < 512 || bs > 4096 || bs.count_ones() != 1) {
+                return EINVAL.as_isize();
+            }
+            0
+        }
+        0x5402 | 0x5403 | 0x5404 => {
+            /* TCSETS / TCSETSW / TCSETSF */
+            if !is_tty {
+                warn!("[kernel] sys_ioctl: TCSETS request on non-tty fd {}", fd);
+                return ENOTTY.as_isize();
+            }
+            if argp == 0 {
+                return EFAULT.as_isize();
+            }
+            if let Some(t) = try_translated_read(&mm, argp as *const Termios) {
+                crate::console::set_termios(crate::console::ConsoleTermios {
+                    c_iflag: t.c_iflag,
+                    c_oflag: t.c_oflag,
+                    c_cflag: t.c_cflag,
+                    c_lflag: t.c_lflag,
+                    c_line: t.c_line,
+                    c_cc: t.c_cc,
+                });
+                0
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+        SIOCGIFFLAGS => {
+            // 获取网卡运行状态
+            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+                // 网卡处于 UP (1) 且 RUNNING (0x40) 状态
+                let flags: u16 = 0x1 | 0x40;
+                ifr.ifru_data[0..2].copy_from_slice(&flags.to_ne_bytes());
+                try_translated_write(&mm, argp as *mut IfReq, ifr);
+                0
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+        SIOCGIFADDR => {
+            // 获取网卡当前的 IP
+            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+                let iface = crate::net::NET_IFACE.exclusive_access();
+                if let Some(ip) = iface.ip_addrs().first() {
+                    let smoltcp::wire::IpAddress::Ipv4(ipv4) = ip.address();
+                    ifr.ifru_data[0..2].copy_from_slice(&2u16.to_ne_bytes()); // AF_INET 协议族
+                    ifr.ifru_data[2..4].copy_from_slice(&0u16.to_ne_bytes()); // 端口设为 0
+                    ifr.ifru_data[4..8].copy_from_slice(&ipv4.0); // 真实的 IPv4 地址
+                    try_translated_write(&mm, argp as *mut IfReq, ifr);
+                }
+                0
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+        SIOCGIFTXQLEN => {
+            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+                let qlen: i32 = 1000;
+                // 将 1000 写入 union 的前 4 个字节
+                ifr.ifru_data[0..4].copy_from_slice(&qlen.to_ne_bytes());
+                if try_translated_write(&mm, argp as *mut IfReq, ifr) {
+                    0
+                } else {
+                    EFAULT.as_isize()
+                }
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+        SIOCSIFADDR => {
+            // 给 eth0 绑定新 IP！
+            if let Some(ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+                // 从 ifreq.sockaddr_in 中提取 IPv4 字节流
+                let ip_bytes = &ifr.ifru_data[4..8];
+                let ip = smoltcp::wire::Ipv4Address::new(
+                    ip_bytes[0],
+                    ip_bytes[1],
+                    ip_bytes[2],
+                    ip_bytes[3],
+                );
+                let cidr = smoltcp::wire::IpCidr::new(smoltcp::wire::IpAddress::Ipv4(ip), 24); // 默认 24 位掩码
+                let mut push_failed = false;
+                //  将新 IP塞入协议栈！
+                let mut iface = crate::net::NET_IFACE.exclusive_access();
+                iface.update_ip_addrs(|addrs| {
+                    // 如果这个 IP 还没绑过，就动态加进去
+                    if !addrs.iter().any(|a| *a == cidr) {
+                        if let Err(_) = addrs.push(cidr) {
+                            push_failed = true; // 记录失败了
+                        }
+                    }
+                });
+                if push_failed {
+                    warn!("[kernel]  动态添加网卡 IP 失败：IP 池已满！");
+                    return ENOBUFS.as_isize();
+                }
+                info!("[kernel]  动态添加网卡 IP: {}", ip);
+                0
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+        SIOCGIFINDEX => {
+            if let Some(mut ifr) = try_translated_read::<IfReq>(&mm, argp as *const IfReq) {
+                // 在标准的 struct ifreq 中，ifr_ifindex 和 ifr_hwaddr 属于同一个 union
+                // 占用 ifru_data 的前 4 个字节（是一个 i32 类型的整数）
+                let ifindex: i32 = 1; // 网卡 eth0 的 index 是 1
+                ifr.ifru_data[0..4].copy_from_slice(&ifindex.to_ne_bytes());
+
+                if try_translated_write(&mm, argp as *mut IfReq, ifr) {
+                    0 // 成功返回
+                } else {
+                    EFAULT.as_isize()
+                }
+            } else {
+                EFAULT.as_isize()
+            }
+        }
+
+        0x8900..=0x89ff => {
+            // 兜底：对其他未实现的 ifconfig / ip 命令配置请求返回 0
+            Errno::ENOSYS.as_isize()
+        }
+        _ => {
+            // 委托给文件自己的 ioctl（如 userfaultfd）
+            let file = fd_table[fd].file.as_ref().unwrap();
+            file.ioctl(request as u32, argp, &mm)
+        }
+    }
+}

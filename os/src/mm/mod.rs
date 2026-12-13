@@ -44,8 +44,7 @@ pub use crate::arch::mm::tlb::{enter_user_mm, leave_user_mm};
 pub use memory_set::{MapArea, MapType, VersionedArea};
 pub use page_table::{PageSize, PageTable};
 pub use user_access::{
-    pin_user_readable, pin_user_writable, prepare_user_read, prepare_user_write, read_user,
-    read_user_string, write_user, UserCStringError,
+    pin_user_readable, pin_user_writable, read_user, read_user_string, write_user, UserCStringError,
 };
 pub use user_buffer::{UserBuffer, UserBufferSegment};
 

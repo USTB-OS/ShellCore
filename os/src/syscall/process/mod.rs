@@ -214,9 +214,7 @@ use core::{panic, result};
 
 use crate::lazy_static;
 use crate::syscall::USER_STRING_MAX_LEN;
-use crate::mm::{
-    prepare_user_write, read_user, read_user_string, write_user, UserCStringError,
-};
+use crate::mm::{pin_user_writable, read_user, read_user_string, write_user, UserCStringError};
 use crate::net::socket::TcpSocket;
 use crate::net::socket::UdpSocket;
 use crate::process::scheduler::futex::{

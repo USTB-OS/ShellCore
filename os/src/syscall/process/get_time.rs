@@ -13,11 +13,9 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     let usec = ((total_ns % 1_000_000_000) / 1_000) as usize;
     let mm = current_user_mm();
 
-    // 校验 tz 指针
-    if _tz != 0 {
-        if prepare_user_write(&mm, _tz, 8).is_err() {
-            return EFAULT.as_isize();
-        }
+    // 当前只校验可选的 timezone 输出地址，不保留页帧引用。
+    if _tz != 0 && pin_user_writable(&mm, _tz as *mut u8, 8).is_err() {
+        return EFAULT.as_isize();
     }
 
     let time_val = TimeVal { sec, usec };

@@ -258,16 +258,6 @@ pub fn pin_user_writable(mm: &MemorySet, ptr: *mut u8, len: usize) -> Result<Use
     pin_user_range(mm, ptr as usize, len, true)
 }
 
-/// 在产生副作用前预检可读性。返回时释放页帧引用，实际访问仍需检查结果。
-pub fn prepare_user_read(mm: &MemorySet, ptr: usize, len: usize) -> Result<(), Errno> {
-    pin_user_readable(mm, ptr as *const u8, len).map(drop)
-}
-
-/// 在产生副作用前预检可写性。返回时释放页帧引用，实际访问仍需检查结果。
-pub fn prepare_user_write(mm: &MemorySet, ptr: usize, len: usize) -> Result<(), Errno> {
-    pin_user_writable(mm, ptr as *mut u8, len).map(drop)
-}
-
 /// 用户字符串读取失败的原因，由调用方根据参数语义转换为 errno。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UserCStringError {

@@ -5,8 +5,8 @@
 extern crate user_lib;
 
 use user_lib::{
-    exit, fork, syscall, syscall6, waitpid, yield_, SYSCALL_MMAP, SYSCALL_MREMAP,
-    SYSCALL_MUNMAP,
+    close, exit, fork, read, syscall, syscall6, waitpid, yield_, SYSCALL_MMAP, SYSCALL_MREMAP,
+    SYSCALL_MUNMAP, SYSCALL_PIPE,
 };
 
 const CHILDREN: usize = 16;
@@ -33,8 +33,10 @@ fn mmap_anonymous(addr: usize, length: usize, flags: usize) -> isize {
 
 fn user_access_regression() -> i32 {
     const SYS_CHDIR: usize = 49;
+    const SYS_WRITEV: usize = 66;
     const SYS_NANOSLEEP: usize = 101;
     const SYS_CLOCK_GETTIME: usize = 113;
+    const SYS_GETTIMEOFDAY: usize = 169;
     const SYS_GETRANDOM: usize = 278;
     const EFAULT: isize = -14;
     const EINVAL: isize = -22;
@@ -56,6 +58,12 @@ fn user_access_regression() -> i32 {
     // The NUL terminator is the first byte on the second page.
     unsafe { ((boundary - 1) as *mut [u8; 2]).write(*b"/\0") };
     let path = syscall(SYS_CHDIR, [boundary - 1, 0, 0]);
+    // The two pipe fds must be written across the boundary as a pair.
+    if syscall(SYSCALL_PIPE, [ts, 0, 0]) != 0 {
+        println!("USER_ACCESS_REGRESSION cross-page pipe failed");
+        return 1;
+    }
+    let [rx, tx] = unsafe { (ts as *const [u32; 2]).read_unaligned() };
     if syscall(SYSCALL_MUNMAP, [boundary, PAGE_SIZE, 0]) != 0 {
         println!("USER_ACCESS_REGRESSION munmap failed");
         return 1;
@@ -66,10 +74,36 @@ fn user_access_regression() -> i32 {
     let bad_write = syscall(SYS_CLOCK_GETTIME, [1, ts, 0]);
     let bad_path = syscall(SYS_CHDIR, [ts, 0, 0]);
     let empty = syscall(SYS_GETRANDOM, [boundary, 0, 0]);
+    let bad_pipe = syscall(SYSCALL_PIPE, [ts, 0, 0]);
+    let bad_tz = syscall(SYS_GETTIMEOFDAY, [base, ts, 0]);
+    // An invalid first iovec writes nothing. A later failure preserves prior progress.
+    let iov = [[ts, 3usize], [ts, 4]];
+    let bad_iov = syscall(SYS_WRITEV, [tx as usize, iov[1].as_ptr() as usize, 1]);
+    let partial = syscall(SYS_WRITEV, [tx as usize, iov.as_ptr() as usize, 2]);
+    close(tx as usize);
+    let mut data = [0u8; 4];
+    let received = read(rx as usize, &mut data);
+    close(rx as usize);
     let unchanged = unsafe { prefix.read() } == *b"///";
     let _ = syscall(SYSCALL_MUNMAP, [base, PAGE_SIZE, 0]);
-    if invalid_time != EINVAL || clock != 0 || nsec >= 1_000_000_000 || path != 0
-        || [bad_read, bad_write, bad_path] != [EFAULT; 3] || empty != 0 || !unchanged
+    if [bad_pipe, bad_tz, bad_iov] != [EFAULT; 3]
+        || partial != 3
+        || received != 3
+        || data != *b"///\0"
+    {
+        println!(
+            "USER_ACCESS_REGRESSION pipe={} tz={} writev={} partial={} received={} data={:?}",
+            bad_pipe, bad_tz, bad_iov, partial, received, data
+        );
+        return 1;
+    }
+    if invalid_time != EINVAL
+        || clock != 0
+        || nsec >= 1_000_000_000
+        || path != 0
+        || [bad_read, bad_write, bad_path] != [EFAULT; 3]
+        || empty != 0
+        || !unchanged
     {
         println!(
             "USER_ACCESS_REGRESSION failed sleep={} clock={} nsec={} path={} faults={:?} empty={} unchanged={}",

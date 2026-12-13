@@ -62,13 +62,16 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
         if iovec.len == 0 {
             continue;
         }
-        if prepare_user_read(&mm, iovec.base, iovec.len).is_err() {
+        // 首次写入之前校验整个 iovec。单块写入直接复用已固定的页。
+        let Ok(buffer) = pin_user_readable(&mm, iovec.base as *const u8, iovec.len) else {
             return if total_written == 0 {
                 EFAULT.as_isize()
             } else {
                 total_written as isize
             };
-        }
+        };
+        // 大范围预检后立即释放，避免在阻塞写入时一直持有整段页帧。
+        let mut single_chunk = (iovec.len <= WRITEV_CHUNK_MAX).then_some(buffer);
         let mut written_in_iov = 0usize;
         while written_in_iov < iovec.len {
             if nonblock && !file.ready_to_write() {
@@ -86,14 +89,17 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
                     total_written as isize
                 };
             };
-            let Ok(user_buffer) =
-                crate::mm::pin_user_readable(&mm, chunk_base as *const u8, chunk_len)
-            else {
-                return if total_written == 0 {
-                    EFAULT.as_isize()
-                } else {
-                    total_written as isize
+            let user_buffer = if let Some(buffer) = single_chunk.take() {
+                buffer
+            } else {
+                let Ok(buffer) = pin_user_readable(&mm, chunk_base as *const u8, chunk_len) else {
+                    return if total_written == 0 {
+                        EFAULT.as_isize()
+                    } else {
+                        total_written as isize
+                    };
                 };
+                buffer
             };
             /*if fd == 2 {
                 print!("[STDERR PID {}] ", proc.pid.0);

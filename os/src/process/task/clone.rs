@@ -55,25 +55,17 @@ impl TaskStruct {
 		};
 
 		// ── 2. 参数合法性校验：检查 TID 指针对应的用户地址是否可写 ──
-		// CLONE_PARENT_SETTID：内核在父地址空间中向 *ptid 写入子 TID
-		if flags & CLONE_PARENT_SETTID != 0
-			&& (ptid == 0
-				|| crate::mm::prepare_user_write(
+		// 在创建子任务前预检，立即释放页帧。实际写回时再在各自的地址空间中验证。
+		let invalid_tid_ptr = |addr: usize| {
+			addr == 0
+				|| crate::mm::pin_user_writable(
 					&parent_mm,
-					ptid,
+					addr as *mut u8,
 					core::mem::size_of::<u32>(),
-				).is_err())
-		{
-			return Errno::EFAULT.as_isize();
-		}
-		// CLONE_CHILD_SETTID / CLONE_CHILD_CLEARTID：内核在子地址空间中写入或清零 *ctid
-		if flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID) != 0
-			&& (ctid == 0
-				|| crate::mm::prepare_user_write(
-					&parent_mm,
-					ctid,
-					core::mem::size_of::<u32>(),
-				).is_err())
+				).is_err()
+		};
+		if (flags & CLONE_PARENT_SETTID != 0 && invalid_tid_ptr(ptid))
+			|| (flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID) != 0 && invalid_tid_ptr(ctid))
 		{
 			return Errno::EFAULT.as_isize();
 		}

@@ -109,8 +109,8 @@ use crate::fs::{
 };
 use crate::syscall::USER_STRING_MAX_LEN;
 use crate::mm::{
-    pin_user_readable, prepare_user_read, prepare_user_write, read_user, read_user_string,
-    write_user, PageSize, UserBuffer, UserCStringError,
+    pin_user_readable, pin_user_writable, read_user, read_user_string, write_user, PageSize,
+    UserBuffer, UserCStringError,
 };
 use crate::process::current_user_mm;
 use crate::process::FdFlags;

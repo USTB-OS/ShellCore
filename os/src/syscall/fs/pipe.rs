@@ -1,4 +1,5 @@
 use super::*;
+use zerocopy::IntoBytes;
 
 pub fn sys_pipe(pipe: *mut usize, flags: usize) -> isize {
     trace!("kernel:pid[{}] sys_pipe", current_task().unwrap().getpid());
@@ -8,14 +9,11 @@ pub fn sys_pipe(pipe: *mut usize, flags: usize) -> isize {
     }
     let task = current_task().unwrap();
     let mm = current_user_mm();
-    if prepare_user_write(&mm, pipe as usize, core::mem::size_of::<[u32; 2]>()).is_err() {
-        trace!(
-            "kernel:pid[{}] sys_pipe error point: {:#x}",
-            task.getpid(),
-            pipe as usize
-        );
+    // pipefd 是两个 32 位整数。分配 fd 前固定所有输出页，避免写回时再次查页表。
+    let Ok(mut output) = pin_user_writable(&mm, pipe.cast(), core::mem::size_of::<[u32; 2]>())
+    else {
         return EFAULT.as_isize();
-    }
+    };
     let files = current_files();
     let mut inner = files.exclusive_access();
     let (pipe_read, pipe_write) = make_pipe();
@@ -54,16 +52,7 @@ pub fn sys_pipe(pipe: *mut usize, flags: usize) -> isize {
         task.getpid(),
         write_fd
     );
-    // 释放锁，因为下面的write会访问用户锁
     drop(inner);
-    // User ABI for pipe is int pipefd[2], i.e. two 32-bit entries.
-    let fds = [read_fd as u32, write_fd as u32];
-    if write_user(&mm, pipe.cast::<[u32; 2]>(), fds).is_err() {
-        let mut inner = files.exclusive_access();
-        inner.clear_fd(read_fd);
-        inner.clear_fd(write_fd);
-        return EFAULT.as_isize();
-    }
-    //warn!("pipe done");
+    output.write([read_fd as u32, write_fd as u32].as_bytes());
     0
 }

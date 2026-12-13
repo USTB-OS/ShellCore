@@ -1,0 +1,14 @@
+{
+    "name": "ShellCore",
+    "build": {
+        "dockerfile": "Dockerfile",
+        "context": ".."
+    },
+    "remoteUser": "vscode",
+    "postCreateCommand": "make -C benchmarks waitbench mmbench",
+    "customizations": {
+        "vscode": {
+            "extensions": ["rust-lang.rust-analyzer"]
+        }
+    }
+}

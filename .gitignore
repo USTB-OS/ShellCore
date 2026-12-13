@@ -2,6 +2,8 @@
 !.github/*
 !.vscode/settings.json
 !.cargo/config.toml
+!.devcontainer/Dockerfile
+!.devcontainer/devcontainer.json
 .idea
 #Cargo.lock
 target

@@ -67,6 +67,22 @@
 
 ## 使用说明
 
+1. 克隆源码
+```bash
+git clone https://github.com/via-crucis462/_2026os.git
+```
+2. 安装vscode插件devcontainer
+    - 然后按住Ctrl + shift + p，搜索devcontainer插件并点击Reopen in ...
+3. 在项目根目录放置比赛文件镜像（目前只支持EXT4）
+```txt
+    _2026os/
+    ├── Makefile
+    ├── os/
+    ├── user/
+    ├── sdcard-rv.img
+    └── sdcard-la.img
+```
+
 通过
 
 ```sh

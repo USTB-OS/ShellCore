@@ -50,7 +50,6 @@ pub mod process;
 pub mod sync;
 pub mod syscall;
 pub mod timer;
-pub mod init;
 
 pub use arch::config::*;
 pub use process::task;

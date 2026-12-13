@@ -7,7 +7,7 @@ RV_SMP ?= 8
 RV_IMAGE ?= sdcard-rv.img
 RV_MEM ?= 16G
 LA_SMP ?= 12
-LA_MEM ?= 36G
+LA_MEM ?= 16G
 RV_GDB_PORT ?= 1234
 LA_GDB_PORT ?= 1235
 # default, sh, ltp, uptime

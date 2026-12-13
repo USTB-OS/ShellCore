@@ -11,7 +11,7 @@ use crate::fs::Dentry;
 use crate::fs::ROOT_DENTRY;
 use crate::mm::frame_alloc;
 use crate::mm::PageSize::Page4K;
-use crate::mm::{user_buffer, PageSize};
+use crate::mm::PageSize;
 use crate::mm::{FrameTracker, PhysPageNum};
 use crate::syscall::errno::Errno;
 use crate::syscall::fs::Statfs;

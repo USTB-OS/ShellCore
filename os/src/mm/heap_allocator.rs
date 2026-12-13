@@ -98,7 +98,7 @@ static HEAP_ALLOCATOR: PerHartHeap = PerHartHeap::empty();
 
 #[alloc_error_handler]
 /// panic when heap allocation error occurs
-pub fn handle_alloc_error(layout: core::alloc::Layout) -> ! {
+fn handle_alloc_error(layout: core::alloc::Layout) -> ! {
     let (local_used, local_total) = HEAP_ALLOCATOR.local_arenas.iter().fold(
         (0, 0),
         |(used, total), arena| {
@@ -122,7 +122,7 @@ pub fn handle_alloc_error(layout: core::alloc::Layout) -> ! {
 }
 /// 使用启动阶段划出的运行期堆区间初始化各伙伴分配器。
 #[allow(warnings)]
-pub fn init_heap() {
+pub(super) fn init_heap() {
     let layout = arena_layout();
     let large_start = layout.heap_start + layout.local_total_size;
     unsafe {
@@ -140,7 +140,7 @@ pub fn init_heap() {
 }
 
 #[allow(unused)]
-pub fn heap_test() {
+fn heap_test() {
     use alloc::boxed::Box;
     use alloc::vec::Vec;
     let layout = arena_layout();

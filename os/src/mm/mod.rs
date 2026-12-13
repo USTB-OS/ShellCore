@@ -1,52 +1,41 @@
-//! Memory management implementation
-//!
-//! SV39 page-based virtual-memory architecture for RV64 systems, and
-//! everything about memory management, like frame allocator, page table,
-//! map area and memory set, is implemented here.
-//!
-//! Every task or process has a memory_set to control its virtual memory.
+//! 内存管理。对外提供地址空间、页帧、用户内存访问及映射操作。
+//! 页表修改与页帧回收由 mm 内部管理。
 
-mod frame_allocator;
-pub use frame_allocator::get_free_frames;
+mod address;
 mod boot_memory;
-pub use boot_memory::{boot_memory, memory_size};
+mod flags;
+mod frame_allocator;
 mod heap_allocator;
 mod id;
 mod memory_set;
-
-pub mod address;
-pub mod flags;
-/// mmap系统调用相关
 pub mod mmap;
-pub mod page_table;
+mod page_table;
 mod user_access;
-pub mod user_buffer;
+mod user_buffer;
 
-pub use crate::arch::mm::pte;
-use address::VPNRange;
-pub use address::{PhysAddr, PhysPageNum, StepByOne, VirtAddr, VirtPageNum};
-use core::hint::spin_loop;
-use core::ptr::{read_volatile, write_volatile};
+use crate::arch::mm::pte;
+use address::{StepByOne, VPNRange};
+use memory_set::MapArea;
+use page_table::PageTable;
+use user_buffer::UserBufferSegment;
+
+pub use address::{PhysAddr, PhysPageNum, SimpleRange, VirtAddr, VirtPageNum};
+pub use boot_memory::{boot_memory, memory_size};
 pub use flags::PTEFlags;
-pub use frame_allocator::{frame_alloc, frame_dealloc, FrameTracker};
-pub use memory_set::remap_test;
-pub use memory_set::{
-    FutexKey, FutexSharedObject, MapPermission, MemorySet, KERNEL_SPACE,
-    kernel_asid, kernel_token,
-};
-#[cfg(target_arch = "riscv64")]
-pub use memory_set::flush_kernel_tlb_targets;
-#[cfg(target_arch = "riscv64")]
-pub use crate::arch::mm::tlb::{active_tokens, running_harts, switch_mm};
-#[cfg(target_arch = "loongarch64")]
-pub use crate::arch::mm::tlb::{enter_user_mm, leave_user_mm};
-#[allow(unused)]
-pub use memory_set::{MapArea, MapType, VersionedArea};
-pub use page_table::{PageSize, PageTable};
+pub use frame_allocator::{frame_alloc, get_free_frames, FrameTracker};
+pub use memory_set::{kernel_token, remap_test, FutexKey, MapPermission, MemorySet, KERNEL_SPACE};
+pub use page_table::PageSize;
 pub use user_access::{
     pin_user_readable, pin_user_writable, read_user, read_user_string, write_user, UserCStringError,
 };
-pub use user_buffer::{UserBuffer, UserBufferSegment};
+pub use user_buffer::UserBuffer;
+
+#[cfg(target_arch = "riscv64")]
+pub use crate::arch::mm::tlb::switch_mm;
+#[cfg(target_arch = "loongarch64")]
+pub use crate::arch::mm::tlb::{enter_user_mm, leave_user_mm};
+#[cfg(target_arch = "riscv64")]
+pub use memory_set::flush_kernel_tlb_targets;
 
 /// 依次确定启动内存布局，并初始化堆、页帧分配器和内核地址空间。
 pub fn init(boot_info: usize) {

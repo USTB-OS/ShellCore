@@ -10,7 +10,7 @@ use alloc::sync::Arc;
 use crate::fs::File;
 
 pub use crate::drivers::block::cache::{
-    free_up_mem_space, sync_shared_page_cache, tick_sync, PageCache, SHARED_PAGE_CACHE_MANAGER,
+    sync_shared_page_cache, PageCache, SHARED_PAGE_CACHE_MANAGER,
 };
 
 // mmap 权限标志
@@ -98,7 +98,9 @@ pub fn do_munmap(addr: usize, length: usize) -> Result<(), isize> {
     result
 }
 
-pub fn do_madvise_dontneed(addr: usize, length: usize) -> Result<(), isize> {
+// 保留 MADV_DONTNEED 的实现，当前系统调用尚未启用此分支。
+#[allow(dead_code)]
+fn do_madvise_dontneed(addr: usize, length: usize) -> Result<(), isize> {
     let task = current_processor().current().unwrap();
     let mm = task
         .inner_exclusive_access()

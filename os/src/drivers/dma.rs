@@ -5,7 +5,7 @@ use lazy_static::lazy_static;
 
 use crate::{
     arch::config::PAGE_SIZE,
-    mm::{address::SimpleRange, boot_memory, PhysAddr, PhysPageNum},
+    mm::{boot_memory, PhysAddr, PhysPageNum, SimpleRange},
     sync::MPSafeCell,
 };
 

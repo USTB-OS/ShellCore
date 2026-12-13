@@ -17,13 +17,14 @@ use core::slice;
 pub struct UserBufferSegment {
     ptr: *mut u8,
     len: usize,
-    frame: Option<FrameTracker>,
+    // 持有页帧直到此段释放。
+    _frame: Option<FrameTracker>,
 }
 
 unsafe impl Send for UserBufferSegment {}
 
 impl UserBufferSegment {
-    pub(crate) fn from_frame(frame: FrameTracker, offset: usize, len: usize) -> Option<Self> {
+    pub(super) fn from_frame(frame: FrameTracker, offset: usize, len: usize) -> Option<Self> {
         let end = offset.checked_add(len)?;
         if end > frame.page_size.size() {
             return None;
@@ -34,14 +35,14 @@ impl UserBufferSegment {
         Some(Self {
             ptr,
             len,
-            frame: Some(frame),
+            _frame: Some(frame),
         })
     }
 
     /// 从物理地址直接构建一个段
     ///
     /// 调用者需要保证 ptr 指向的内存不会在结构体的生命周期内被释放或被其他引用访问
-    pub(crate) unsafe fn from_untracked_phys(
+    pub(super) unsafe fn from_untracked_phys(
         ppn: super::PhysPageNum,
         page_size: super::PageSize,
         offset: usize,
@@ -55,23 +56,19 @@ impl UserBufferSegment {
         Some(Self {
             ptr,
             len,
-            frame: None,
+            _frame: None,
         })
     }
 
     /// 从切片构建一个段
     ///
     /// 调用者需要保证 ptr 指向的内存不会在结构体的生命周期内被释放或被其他引用访问
-    pub unsafe fn from_kernel_slice(buffer: &mut [u8]) -> Self {
+    unsafe fn from_kernel_slice(buffer: &mut [u8]) -> Self {
         Self {
             ptr: buffer.as_mut_ptr(),
             len: buffer.len(),
-            frame: None,
+            _frame: None,
         }
-    }
-
-    pub fn is_pinned(&self) -> bool {
-        self.frame.is_some()
     }
 }
 
@@ -140,10 +137,6 @@ impl UserBuffer {
 
     pub fn read_into_buffer(&self, mut data: Self) -> isize {
         copy_segments(&self.buffers, &mut data.buffers) as isize
-    }
-
-    pub fn write_from_buffer(&mut self, data: Self) -> isize {
-        copy_segments(&data.buffers, &mut self.buffers) as isize
     }
 }
 

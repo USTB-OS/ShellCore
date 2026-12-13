@@ -306,7 +306,7 @@ pub use crate::process::timer::{
 };
 pub use crate::{
     fs::*,
-    mm::{mmap, MemorySet, PageTable, UserBuffer, VirtAddr},
+    mm::{mmap, MemorySet, UserBuffer, VirtAddr},
     process::{
         registry::*,
         task::{

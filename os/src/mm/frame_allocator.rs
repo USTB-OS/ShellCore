@@ -1,10 +1,5 @@
 use super::{PageSize, PhysAddr, PhysPageNum};
-#[allow(unused)]
-use crate::{
-    mm::{boot_memory, mmap::free_up_mem_space},
-    sync::MPSafeCell,
-};
-use alloc::collections::BTreeMap;
+use crate::{drivers::block::cache::free_up_mem_space, mm::boot_memory, sync::MPSafeCell};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Debug, Formatter};
@@ -19,7 +14,7 @@ pub struct Frame {
     /// physical page number
     pub ppn: PhysPageNum,
     /// 页大小
-    pub page_size: PageSize,
+    pub(super) page_size: PageSize,
 }
 
 impl Frame {
@@ -37,7 +32,6 @@ impl Frame {
         self.ppn.get_bytes_array_with_size(self.page_size)
     }
 }
-
 
 impl Debug for Frame {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -58,15 +52,13 @@ trait FrameAllocator {
     fn alloc_mega(&mut self) -> Option<PhysPageNum>;
     fn alloc_giga(&mut self) -> Option<PhysPageNum>;
     fn dealloc(&mut self, ppn: PhysPageNum, page_size: PageSize);
-    // 连续分配，暂时不实现
-    fn alloc_con(&mut self, pages: usize) -> Option<PhysPageNum>;
 }
 /// an implementation for frame allocator
 /// 当前实现与伙伴系统有相似处
 /// 如果发现偏移未对齐，则自动向上取整并把中间放进recycled
 /// 同时，分配页时优先从本级回收页中取，其次从更大页拆分
 /// 1G页虽然理论支持但硬件内存不满足
-pub struct StackFrameAllocator {
+struct StackFrameAllocator {
     current: usize,
     end: usize,
     recycled_std: Vec<usize>,
@@ -76,7 +68,7 @@ pub struct StackFrameAllocator {
 }
 
 impl StackFrameAllocator {
-    pub fn init(&mut self, l: PhysPageNum, r: PhysPageNum) {
+    fn init(&mut self, l: PhysPageNum, r: PhysPageNum) {
         self.current = l.0;
         self.end = r.0;
     }
@@ -105,7 +97,7 @@ impl StackFrameAllocator {
         base
     }
     /// 注意是标准页
-    pub fn free_frames(&self) -> usize {
+    fn free_frames(&self) -> usize {
         // 未曾分配过的页框数 (end - current) + 已经被释放回收的页框数
         (self.end - self.current) +
         self.recycled_std.len()*PageSize::Page4K.num_pages() +
@@ -207,25 +199,17 @@ impl FrameAllocator for StackFrameAllocator {
             PageSize::Page1G => self.recycled_giga.push(ppn_val),
         }
     }
-    // 待实现
-    fn alloc_con(&mut self, _pages: usize) -> Option<PhysPageNum> {
-        None
-    }
 }
 
 type FrameAllocatorImpl = StackFrameAllocator;
 
 lazy_static! {
     /// frame allocator instance through lazy_static!
-    pub static ref FRAME_ALLOCATOR: MPSafeCell<FrameAllocatorImpl> =
+    static ref FRAME_ALLOCATOR: MPSafeCell<FrameAllocatorImpl> =
         MPSafeCell::new(FrameAllocatorImpl::new());
-    /* 页帧引用计数，现已由 Arc 管理，弃置
-    static ref FRAME_REF_COUNTS: MPSafeCell<BTreeMap<usize, usize>> =
-        MPSafeCell::new(BTreeMap::new());
-    */
 }
 /// 使用运行期堆之后剩余的物理区间初始化页帧分配器。
-pub fn init_frame_allocator() {
+pub(super) fn init_frame_allocator() {
     let memory = boot_memory();
     FRAME_ALLOCATOR.exclusive_access().init(
         PhysAddr::from(memory.frame_start).std_ceil(),
@@ -267,66 +251,18 @@ pub fn frame_alloc(page_size: PageSize) -> Option<FrameTracker> {
         ppn.unwrap()
     };
 
-    // FRAME_REF_COUNTS.exclusive_access().insert(ppn.0, 1);
     let frame = FrameTracker::new(Frame::new(ppn, page_size));
     Some(frame)
 }
-/// 连续分配物理页帧，返回起始物理地址, 只允许标准页
-/// 不过目前未实现连续分配
-#[allow(unused)]
-pub fn frame_alloc_con(pages: usize) -> Option<PhysPageNum> {
-    FRAME_ALLOCATOR.exclusive_access().alloc_con(pages)
-}
-
 /// Deallocate a physical page frame with a given ppn
 #[inline(always)]
-pub fn frame_dealloc(ppn: PhysPageNum, page_size: PageSize) {
-    /*
-    let remain = frame_release_ref(ppn);
-    if remain == 0 {
-        frame_dealloc_raw(ppn, page_size);
-    }
-     */
-    frame_dealloc_raw(ppn, page_size);
-}
-
-/*
-pub fn frame_add_ref(ppn: PhysPageNum) {
-    let mut ref_counts = FRAME_REF_COUNTS.exclusive_access();
-    let counter = ref_counts.entry(ppn.0).or_insert(0);
-    *counter += 1;
-}
-
-
-pub fn frame_ref_count(ppn: PhysPageNum) -> usize {
-    FRAME_REF_COUNTS
-        .exclusive_access()
-        .get(&ppn.0)
-        .copied()
-        .unwrap_or(0)
-}
-
-fn frame_release_ref(ppn: PhysPageNum) -> usize {
-    let mut ref_counts = FRAME_REF_COUNTS.exclusive_access();
-    let counter = ref_counts
-        .get_mut(&ppn.0)
-        .unwrap_or_else(|| panic!("Frame ppn=0x{:x} refcount missing", ppn.0));
-    assert!(*counter > 0, "Frame ppn=0x{:x} refcount underflow", ppn.0);
-    *counter -= 1;
-    let remain = *counter;
-    if remain == 0 {
-        ref_counts.remove(&ppn.0);
-    }
-    remain
-}
-*/
-fn frame_dealloc_raw(ppn: PhysPageNum, page_size: PageSize) {
+fn frame_dealloc(ppn: PhysPageNum, page_size: PageSize) {
     FRAME_ALLOCATOR.exclusive_access().dealloc(ppn, page_size);
 }
 
 #[allow(unused)]
 /// a simple test for frame allocator
-pub fn frame_allocator_test() {
+fn frame_allocator_test() {
     let mut v: Vec<FrameTracker> = Vec::new();
     for i in 0..5 {
         let frame = frame_alloc(PageSize::Page4K).unwrap();

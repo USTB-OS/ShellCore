@@ -30,13 +30,13 @@ pub struct BootMemory {
     /// 为设备连续 DMA 分配预留的区间终点。
     pub dma_end: usize,
     /// 内核全局堆占用的物理区间起点。
-    pub heap_start: usize,
+    pub(super) heap_start: usize,
     /// 内核全局堆占用的物理区间终点。
-    pub heap_end: usize,
+    pub(super) heap_end: usize,
     /// 页帧分配器可以管理的物理区间起点。
-    pub frame_start: usize,
+    pub(super) frame_start: usize,
     /// 页帧分配器可以管理的物理区间终点。
-    pub frame_end: usize,
+    pub(super) frame_end: usize,
 }
 
 /// 布局只允许由主核初始化一次，其他模块只读共享。
@@ -170,7 +170,7 @@ fn platform_memory_range(
 }
 
 /// 初始化唯一的启动内存布局，必须在堆和页帧分配器之前调用。
-pub fn init(boot_info: usize) {
+pub(super) fn init(boot_info: usize) {
     extern "C" {
         fn skernel();
         fn ekernel();

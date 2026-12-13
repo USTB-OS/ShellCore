@@ -110,9 +110,7 @@ fn pin_user_segment(
     }
     let permission = area.get_map_permission();
     let frame_backed = area.is_frame_backed_mapping();
-    // `area` is already a VersionedAreaReadGuard.  Use the guarded MapArea
-    // directly: calling VersionedArea::frame_for_vpn here would attempt to
-    // lock the same non-reentrant mutex a second time.
+    // 已持有区域读锁，直接访问受保护的 MapArea，避免重复加锁。
     let frame = MapArea::frame_for_vpn(&area, vpn);
     let page_table = mm.page_table.read();
     let Some((pte, page_size)) = page_table.translate_and_get_size(vpn) else {

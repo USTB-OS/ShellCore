@@ -14,13 +14,13 @@ const ASID_COUNT: usize = 1 << 16;
 const ASID_COUNT: usize = 1 << 10;
 
 lazy_static! {
-    pub static ref ASID_ALLOCATOR: MPSafeCell<RecycleAllocator> =
+    static ref ASID_ALLOCATOR: MPSafeCell<RecycleAllocator> =
         MPSafeCell::new(RecycleAllocator::new());
 }
 
-pub struct ASIDHandle(pub usize);
+pub(super) struct ASIDHandle(pub(super) usize);
 
-pub fn asid_alloc() -> ASIDHandle {
+pub(super) fn asid_alloc() -> ASIDHandle {
     let asid = ASID_ALLOCATOR.exclusive_access().alloc();
     assert!(
         asid < ASID_COUNT,

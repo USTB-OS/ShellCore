@@ -20,16 +20,12 @@ impl PageSize {
     pub fn size(&self) -> usize {
         self.clone() as usize
     }
-    // 页大小对应的位数，如4KB对应12位
-    pub fn size_bits(&self) -> usize {
-        self.size().trailing_zeros() as usize
-    }
     // 对应基本页的倍数
-    pub fn num_pages(&self) -> usize {
+    pub(super) fn num_pages(&self) -> usize {
         self.size() / PAGE_SIZE
     }
     // 页表层数，0表示根页表项直接映射
-    pub fn walk_level(&self) -> usize {
+    fn walk_level(&self) -> usize {
         match self {
             PageSize::Page4K => 2,
             PageSize::Page2M => 1,
@@ -42,7 +38,7 @@ impl PageSize {
 ///
 /// rv 下所有页表的根页表的 256..512 项会复制内核初始化阶段创建的内容。
 /// 用户不能修改这些项，内核在第一个用户进程创建后也不应再修改会改动自身根页表的内容。
-pub struct PageTable {
+pub(super) struct PageTable {
     // LA64也要求PAGE_SIZE对齐
     root_ppn: PhysPageNum,
     /// 页表节点的所有权，析构时会自动释放
@@ -53,29 +49,20 @@ pub struct PageTable {
 /// Assume that it won't oom when creating/mapping.
 impl PageTable {
     /// Create a new page table
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let frame = frame_alloc(PageSize::Page4K).unwrap();
         PageTable {
             root_ppn: frame.ppn,
             frames: vec![frame],
         }
     }
-    /* 弃用，可能有生命周期问题
-    /// 从现有页表创建一个新的页表，复制内核高半的根项
-    pub fn alias_of(other: &PageTable) -> Self {
-        Self {
-            root_ppn: other.root_ppn,
-            frames: Vec::new(),
-        }
-    }
-    */
     /// 复制内核根页表的高半根项到当前页表。
     ///
     /// 根项指向的下级表仍由内核页表持有；用户页表只拥有自己的根表
     /// 与低半下级表，因此析构时不会回收这些共享页表。内核栈在根项 511
     /// 下更新，所有用户页表会立即看到同一份映射。
     #[cfg(target_arch = "riscv64")]
-    pub fn share_kernel_half(&mut self, kernel: &PageTable) {
+    pub(super) fn share_kernel_half(&mut self, kernel: &PageTable) {
         const KERNEL_ROOT_START: usize = 256;
 
         let mut entries = [PageTableEntry::empty(); KERNEL_ROOT_START];
@@ -144,7 +131,7 @@ impl PageTable {
     ///
     /// 找到后读取一份，不返回可变引用
     #[cfg(target_arch = "riscv64")]
-    pub fn find_pte(&self, vpn: VirtPageNum) -> Option<(PageTableEntry, PageSize)> {
+    fn find_pte(&self, vpn: VirtPageNum) -> Option<(PageTableEntry, PageSize)> {
         let idxs = vpn.indexes();
         let mut ppn = self.root_ppn;
         for (i, idx) in idxs.iter().enumerate() {
@@ -171,7 +158,7 @@ impl PageTable {
         None
     }
     #[cfg(target_arch = "loongarch64")]
-    pub fn find_pte(&self, vpn: VirtPageNum) -> Option<(PageTableEntry, PageSize)> {
+    fn find_pte(&self, vpn: VirtPageNum) -> Option<(PageTableEntry, PageSize)> {
         let idxs = vpn.indexes();
         let mut ppn = self.root_ppn;
         for (i, idx) in idxs.iter().enumerate() {
@@ -200,7 +187,7 @@ impl PageTable {
     ///
     /// 需要在页表写锁内完成对本函数返回的 PTE 的修改
     #[cfg(target_arch = "riscv64")]
-    pub(crate) fn find_pte_mut(
+    pub(super) fn find_pte_mut(
         &mut self,
         vpn: VirtPageNum,
     ) -> Option<(&mut PageTableEntry, PageSize)> {
@@ -227,7 +214,7 @@ impl PageTable {
         None
     }
     #[cfg(target_arch = "loongarch64")]
-    pub(crate) fn find_pte_mut(
+    pub(super) fn find_pte_mut(
         &mut self,
         vpn: VirtPageNum,
     ) -> Option<(&mut PageTableEntry, PageSize)> {
@@ -254,7 +241,7 @@ impl PageTable {
     /// set the map between virtual page number and physical page number
     #[allow(unused)]
     #[cfg(target_arch = "riscv64")]
-    pub fn map(
+    pub(super) fn map(
         &mut self,
         vpn: VirtPageNum,
         ppn: PhysPageNum,
@@ -275,7 +262,7 @@ impl PageTable {
     }
     #[allow(unused)]
     #[cfg(target_arch = "loongarch64")]
-    pub fn map(
+    pub(super) fn map(
         &mut self,
         vpn: VirtPageNum,
         ppn: PhysPageNum,
@@ -294,14 +281,14 @@ impl PageTable {
     }
     /// remove the map between virtual page number and physical page number
     #[allow(unused)]
-    pub fn unmap(&mut self, vpn: VirtPageNum) {
+    pub(super) fn unmap(&mut self, vpn: VirtPageNum) {
         let (pte, _page_size) = self.find_pte_mut(vpn).unwrap();
         assert!(pte.is_valid(), "vpn {:?} is invalid before unmapping", vpn);
         *pte = PageTableEntry::empty();
     }
 
     /// 迁移一个页表项到另一个虚拟页号，要求源页号已映射，目标页号未映射
-    pub(crate) fn move_entry(
+    pub(super) fn move_entry(
         &mut self,
         src: VirtPageNum,
         dst: VirtPageNum,
@@ -338,25 +325,25 @@ impl PageTable {
     }
 
     /// get the page table entry from the virtual page number
-    pub fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
+    pub(super) fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
         self.find_pte(vpn).map(|(pte, _)| pte)
     }
-    pub fn translate_and_get_size(&self, vpn: VirtPageNum) -> Option<(PageTableEntry, PageSize)> {
+    pub(super) fn translate_and_get_size(&self, vpn: VirtPageNum) -> Option<(PageTableEntry, PageSize)> {
         self.find_pte(vpn)
     }
-    pub fn translate_create(
+    pub(super) fn translate_create(
         &mut self,
         vpn: VirtPageNum,
         page_size: PageSize,
     ) -> Option<PageTableEntry> {
         self.find_pte_create(vpn, page_size).map(|pte| *pte)
     }
-    pub fn set_flags(&mut self, vpn: VirtPageNum, flags: PTEFlags, page_size: PageSize) {
+    pub(super) fn set_flags(&mut self, vpn: VirtPageNum, flags: PTEFlags, page_size: PageSize) {
         let ppn = self.translate(vpn).unwrap().ppn();
         self.set_entry(vpn, ppn, flags);
     }
     #[cfg(target_arch = "riscv64")]
-    pub fn set_entry(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, flags: PTEFlags) {
+    pub(super) fn set_entry(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, flags: PTEFlags) {
         let (pte, _size) = self.find_pte_mut(vpn).unwrap();
         let mut final_flags = flags | PTEFlags::V | PTEFlags::A;
         if flags.contains(PTEFlags::W) && !flags.contains(PTEFlags::U) {
@@ -365,7 +352,7 @@ impl PageTable {
         *pte = PageTableEntry::new(ppn, final_flags);
     }
     #[cfg(target_arch = "loongarch64")]
-    pub fn set_entry(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, flags: PTEFlags) {
+    pub(super) fn set_entry(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, flags: PTEFlags) {
         let (pte, _size) = self.find_pte_mut(vpn).unwrap();
         *pte = PageTableEntry::new(ppn, flags | PTEFlags::V);
         if (flags & PTEFlags::W) != PTEFlags::empty() {
@@ -373,7 +360,7 @@ impl PageTable {
         }
     }
     /// get the physical address from the virtual address
-    pub fn translate_va(&self, va: VirtAddr) -> Option<PhysAddr> {
+    pub(super) fn translate_va(&self, va: VirtAddr) -> Option<PhysAddr> {
         self.find_pte(va.clone().std_floor()).map(|(pte, size)| {
             let aligned_pa: PhysAddr = pte.ppn().into();
             assert!(
@@ -390,15 +377,15 @@ impl PageTable {
     }
     /// get the token from the page table
     #[cfg(target_arch = "riscv64")]
-    pub fn token(&self, asid: usize) -> usize {
+    pub(super) fn token(&self, asid: usize) -> usize {
         8usize << 60 | ((asid & 0xffff) << 44) | self.root_ppn.0
     }
     #[cfg(target_arch = "loongarch64")]
-    pub fn token(&self) -> usize {
+    pub(super) fn token(&self) -> usize {
         PhysAddr::from(self.root_ppn).0
     }
     /// 取出本页表拥有的全部页表帧，用于延迟释放
-    pub fn take_frames(&mut self) -> Vec<FrameTracker> {
+    pub(super) fn take_frames(&mut self) -> Vec<FrameTracker> {
         core::mem::take(&mut self.frames)
     }
 }

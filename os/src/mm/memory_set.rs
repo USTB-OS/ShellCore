@@ -18,7 +18,6 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::asm;
-use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
@@ -50,14 +49,6 @@ lazy_static! {
 /// the kernel token
 pub fn kernel_token() -> usize {
     KERNEL_SPACE.token()
-}
-
-/// ASID used by the kernel page table that owns all kernel-stack mappings.
-///
-/// ASIDs identify address spaces rather than individual virtual ranges, so
-/// every kernel stack shares this dedicated kernel address-space ASID.
-pub fn kernel_asid() -> usize {
-    KERNEL_SPACE.asid()
 }
 
 static NEXT_MEMORY_SET_ID: AtomicU64 = AtomicU64::new(1);
@@ -388,7 +379,7 @@ pub fn flush_kernel_tlb_targets() {
 
     fence(Ordering::SeqCst);
     let local_bit = 1usize << crate::get_hart_id();
-    for (token, harts) in crate::mm::active_tokens() {
+    for (token, harts) in crate::arch::mm::tlb::active_tokens() {
         let asid = (token >> 44) & 0xffff;
         if harts & local_bit != 0 {
             crate::arch::mm::flush_tlb_for_asid(asid);
@@ -423,7 +414,6 @@ pub enum FutexSharedObject {
     File(u64),
 }
 
-
 /// address space
 ///
 /// 在锁粒度细化后约定锁序：areas -> MapArea 元数据 -> PageTable。
@@ -444,7 +434,7 @@ pub struct MemorySet {
     /// Address translation is always passed this `MemorySet` explicitly, so
     /// a caller-held `Arc<MemorySet>` keeps the page table alive throughout
     /// the pin/fault-in operation.
-    pub(crate) page_table: Arc<RwLock<PageTable>>,
+    pub(super) page_table: Arc<RwLock<PageTable>>,
     /// 约定下面两个值只能持有 areas 的读锁时访问，避免在修改映射时被其他线程修改
     /// 当前程序断点
     brk: AtomicU64,
@@ -452,36 +442,18 @@ pub struct MemorySet {
     start_brk: AtomicU64,
 }
 
-/// 带版本号的映射区域结构体
-/// 
-/// 在原有实现基础上参考 linux 的实现套了层壳，
-/// 用于映射区域修改的 RCU 机制，
-/// 即：
-/// 写者先以读者身份获取副本，修改副本后标记写，校验后提交；
-/// 读者发现有写者在写则等待，没有写者直接读，如果版本号不一致则重新读。
-/// 
-/// 不过目前整个 mm 还没有实现完整的 RCU 语义，
-/// 更多依赖读写锁保证。
-/// 
-/// 感觉后续实现 RCU 可以用以下方式： 
-/// 在读 pte 前和读完（含获取 frame）都检查版本号，保证读到的 VMA 没有被修改，
-/// 规定所有修改都保证先修改 area，再修改页表（或在 area 锁内原子修改二者）
-/// 因此只要 area 没有被修改，读到的页表就也是有效的。
+/// 区域元数据由读写锁保护。写入期间序号为奇数，释放写锁时恢复为偶数。
 pub struct VersionedArea {
     state: RwLock<MapArea>,
     sequence: AtomicU64,
 }
 
 impl VersionedArea {
-    pub fn new(area: MapArea) -> Self {
+    fn new(area: MapArea) -> Self {
         Self {
             state: RwLock::new(area),
             sequence: AtomicU64::new(0),
         }
-    }
-
-    pub fn version(&self) -> u64 {
-        self.sequence.load(Ordering::Acquire)
     }
 
     pub fn read(&self) -> VersionedAreaReadGuard<'_> {
@@ -490,19 +462,8 @@ impl VersionedArea {
         }
     }
 
-    /// 从虚拟页号获取对应的物理页帧，如果不存在则返回 None
-    pub fn frame_for_vpn(&self, vpn: VirtPageNum) -> Option<FrameTracker> {
-        self.state.read().frame_for_vpn(vpn)
-    }
-    /// 获取写锁
-    /// 
-    /// 在写锁内拿到版本号并 +1，然后才返回 Guard 允许调用者开始修改。
-    /// 
-    /// 读者在锁外获取版本号并检查是否有写者在写，
-    /// 读完后如果版本号一致，一定没有写者走到过比 +1 更远的位置（即没有写者开始写过）。
-    /// 
-    /// 即使读者先获取版本号后写者才开始写，读者也会阻塞在写锁释放前，等到读者读完后一定能检查到版本号不一致。
-    pub fn write(&self) -> VersionedAreaWriteGuard<'_> {
+    /// 写操作仅在本模块内进行，写锁守卫负责在释放时更新序号。
+    fn write(&self) -> VersionedAreaWriteGuard<'_> {
         let guard = self.state.write();
         let previous = self.sequence.fetch_add(1, Ordering::AcqRel);
         // 在写锁保护下这里的断言不应该触发
@@ -522,7 +483,7 @@ impl core::ops::Deref for VersionedAreaReadGuard<'_> {
     }
 }
 
-pub struct VersionedAreaWriteGuard<'a> {
+struct VersionedAreaWriteGuard<'a> {
     area: &'a VersionedArea,
     guard: RwLockWriteGuard<'a, MapArea>,
 }
@@ -556,14 +517,14 @@ impl MemorySet {
     /// 从第一次调用此函数开始，内核的根页表按约定不再变化
     /// 直接复制根页表的高半部分
     #[cfg(target_arch = "riscv64")]
-    pub fn install_kernel_space(&self) {
+    fn install_kernel_space(&self) {
         let kernel_space = &KERNEL_SPACE;
         let kernel_pt = kernel_space.page_table.read();
         self.page_table.write().share_kernel_half(&kernel_pt);
     }
 
     /// Create a new empty `MemorySet`.
-    pub fn new_bare() -> Self {
+    fn new_bare() -> Self {
         let page_table = Arc::new(RwLock::new(PageTable::new()));
         let asid: ASIDHandle = asid_alloc().into();
         let memory_set = Self {
@@ -577,35 +538,6 @@ impl MemorySet {
         memory_set
     }
 
-    /* 弃用
-    /// Create a MemorySet that shares the same page table with the parent.
-    /// Used by fork() with CLONE_VM flag for true address space sharing.
-    ///
-    /// - Shares the parent's page_table (same root_ppn → same satp token)
-    /// - Allocates a new ASID (different TLB tag, but same page table content)
-    /// - Copies area metadata but with empty data_frames (child doesn't own parent's frames)
-    /// - Child's own trap_cx page (pushed later) gets its own FrameTracker
-    pub fn share_from_parent(parent: &Self) -> Self {
-        let parent_areas = parent.areas.read();
-        let parent_page_table = parent.page_table.read();
-        let areas = {
-            let mut areas = BTreeMap::new();
-            for area in parent_areas.values() {
-                let area = area.read();
-                let new_area = MapArea::from_another(&area);
-                areas.insert(new_area.vpn_range.get_start(), Arc::new(VersionedArea::new(new_area)));
-            }
-            areas
-        };
-        Self {
-            page_table: Arc::new(RwLock::new(PageTable::alias_of(&parent_page_table))),
-            asid: asid_alloc(),
-            areas: Arc::new(RwLock::new(areas)),
-            brk: AtomicU64::new(parent.brk.load(Ordering::Relaxed)),
-            start_brk: AtomicU64::new(parent.start_brk.load(Ordering::Relaxed)),
-        }
-    }
-    */
     /// Get the page table token
     /// 不得再被用于构建页表进行用户空间地址翻译
     pub fn token(&self) -> usize {
@@ -634,7 +566,7 @@ impl MemorySet {
         // Publish the PTE update before observing the active-hart set. A hart
         // published afterwards enters only after the new PTE is visible.
         fence(Ordering::SeqCst);
-        let targets = crate::mm::running_harts(self.token());
+        let targets = crate::arch::mm::tlb::running_harts(self.token());
         if targets == 0 {
             return;
         }
@@ -661,7 +593,7 @@ impl MemorySet {
         crate::arch::mm::flush_tlb_for_asid(self.asid());
     }
     /// 快照所有区域（调试/只读遍历用），调用方自行 lock 每个区域。
-    pub fn area_snapshot(&self) -> Vec<Arc<VersionedArea>> {
+    fn area_snapshot(&self) -> Vec<Arc<VersionedArea>> {
         self.areas.read().values().cloned().collect()
     }
 
@@ -678,7 +610,7 @@ impl MemorySet {
     }
 
     /// 调整当前任务的 program break，并把堆区补充填满或收缩
-    pub fn change_program_brk(&self, addr: usize) -> Result<usize, i32> {
+    pub(super) fn change_program_brk(&self, addr: usize) -> Result<usize, i32> {
         let mut areas = self.areas.write();
         let old_brk = self.brk.load(Ordering::Relaxed) as usize;
         if addr == 0 {
@@ -847,25 +779,6 @@ impl MemorySet {
             start_va.into(),
         );
     }
-    /// 插入惰性文件映射，首次访问时由 handle_page_fault 填充物理页。
-    pub fn insert_file_area(
-        &self,
-        start_va: VirtAddr,
-        end_va: VirtAddr,
-        permission: MapPermission,
-        page_size: PageSize,
-        file: Arc<dyn File + Send + Sync>,
-        page_offset: usize,
-        is_shared: bool,
-    ) {
-        let mut area = MapArea::new(start_va, end_va, MapType::File, permission, page_size);
-        area.backing_file = Some((file, page_offset));
-        area.is_shared = is_shared;
-        let key = area.vpn_range.get_start();
-        self.areas
-            .write()
-            .insert(key, Arc::new(VersionedArea::new(area)));
-    }
     /// 移除映射区域，返回被解除映射的页帧
     pub fn remove_area_with_start_vpn(&self, start_vpn: VirtPageNum) -> Vec<FrameTracker> {
         let mut areas = self.areas.write();
@@ -884,7 +797,7 @@ impl MemorySet {
     /// Add a new MapArea into this MemorySet.
     /// Assuming that there are no conflicts in the virtual address
     /// space.
-    pub fn push(&self, map_area: MapArea, data: Option<&[u8]>, start_va: usize) {
+    fn push(&self, map_area: MapArea, data: Option<&[u8]>, start_va: usize) {
         let key = map_area.vpn_range.get_start();
         let start = map_area.vpn_range.get_start().0 * PAGE_SIZE;
         let end = map_area.vpn_range.get_end().0 * PAGE_SIZE;
@@ -948,7 +861,7 @@ impl MemorySet {
     /// 不含页帧，仅映射到页表(rv)，初始化时映射，后续不再修改。
     /// 主要针对 riscv，la 下内核使用 MMU 的映射窗口，
     /// 所以对于 la 这部分无意义，只 push 段。
-    pub fn new_kernel() -> Self {
+    fn new_kernel() -> Self {
         let memory_set = Self::new_bare();
 
         info!(
@@ -1443,7 +1356,7 @@ impl MemorySet {
     }
 
     /// Build address space from a main ELF and an optional interpreter loader.
-    pub fn from_elf_with_interp_loader<F>(
+    fn from_elf_with_interp_loader<F>(
         elf_data: &[u8],
         mut load_interp: F,
     ) -> Option<(
@@ -2166,32 +2079,6 @@ impl MemorySet {
         }
         true
     }
-    /// Change page table by writing satp CSR Register.
-    #[cfg(target_arch = "riscv64")]
-
-    pub fn activate(&self) {
-        let token = self.token();
-
-        unsafe {
-            core::arch::asm!(
-                "csrw satp, {token}",
-                "sfence.vma x0, x0",
-                token = in(reg) token,
-                options(nostack)
-            );
-        }
-    }
-
-    /// 对于龙芯，修改PGDL/H寄器
-    /// 用户处于低半地址空间
-    #[cfg(target_arch = "loongarch64")]
-    pub fn activate(&self) {
-        let pgdl = self.page_table.read().token();
-        unsafe {
-            asm!("csrwr {pgdl}, 0x19", pgdl = inout(reg) pgdl => _);
-            asm!("dbar 0");
-        }
-    }
 
     pub fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
         // Keep the tree and this VMA stable through the page-table lookup.
@@ -2279,13 +2166,6 @@ impl MemorySet {
                 .checked_add(mapping_offset)?,
         })
     }
-    pub fn translate_create(
-        &self,
-        vpn: VirtPageNum,
-        page_size: PageSize,
-    ) -> Option<PageTableEntry> {
-        self.page_table.write().translate_create(vpn, page_size)
-    }
     #[cfg(target_arch = "loongarch64")]
     pub fn set_pte_dirty(&self, vpn: VirtPageNum) -> bool {
         let dirty = {
@@ -2340,62 +2220,11 @@ impl MemorySet {
         need_flush
     }
     /// 写回共享映射页面内容
-    pub fn sync_shared_pages(&self) {
+    fn sync_shared_pages(&self) {
         let areas = self.areas.read();
         for area_arc in areas.values() {
             area_arc.write().sync_back_to_file();
         }
-    }
-    /// Remove all `MapArea`
-    pub fn recycle_data_pages(&self) {
-        let mut frames = Vec::new();
-        {
-            let mut areas = self.areas.write();
-            let mut guards: Vec<_> = areas.values().map(|a| a.write()).collect();
-            let mut pt = self.page_table.write();
-            for area in guards.iter_mut() {
-                frames.extend(area.unmap(&mut pt));
-            }
-            drop(guards);
-            areas.clear();
-        }
-        #[cfg(any(target_arch = "loongarch64", target_arch = "riscv64"))]
-        self.flush_tlb_targets();
-        drop(frames);
-    }
-    /// shrink the area to new_end
-    #[allow(unused)]
-    pub fn shrink_to(&self, start: VirtAddr, new_end: VirtAddr) -> bool {
-        let start_vpn = start.std_floor();
-        let mut areas = self.areas.write();
-        let Some(area_arc) = areas.get(&start_vpn) else {
-            return false;
-        };
-        let mut area = area_arc.write();
-        let mut pt = self.page_table.write();
-        let frames = area.shrink_to(&mut pt, new_end.std_ceil());
-        drop(pt);
-        drop(area);
-        #[cfg(any(target_arch = "loongarch64", target_arch = "riscv64"))]
-        self.flush_tlb_targets();
-        drop(frames);
-        true
-    }
-
-    /// append the area to new_end
-    #[allow(unused)]
-    pub fn append_to(&self, start: VirtAddr, new_end: VirtAddr) -> bool {
-        let start_vpn = start.std_floor();
-        let mut areas = self.areas.write();
-        let Some(area_arc) = areas.get(&start_vpn) else {
-            return false;
-        };
-        let mut area = area_arc.write();
-        let mut pt = self.page_table.write();
-        area.append_to(&mut pt, new_end.std_ceil());
-        #[cfg(target_arch = "loongarch64")]
-        self.flush_tlb_local();
-        true
     }
 
     /// mmap 实现
@@ -2576,7 +2405,7 @@ impl MemorySet {
 
     /// munmap 实现
     /// 现在的实现允许取消映射包括堆区等，堆区现由单独字段维护
-    pub fn munmap(&self, start: usize, length: usize) -> Result<(), isize> {
+    pub(super) fn munmap(&self, start: usize, length: usize) -> Result<(), isize> {
         let mut areas = self.areas.write();
         let released_frames = self.munmap_locked(&mut areas, start, length);
 
@@ -2702,7 +2531,7 @@ impl MemorySet {
 
     /// 丢弃驻留页但保留虚拟映射。匿名页重新分配为零页，私有文件页重新
     /// 从文件读取，共享文件页则在下次访问时重新映射对应的 page cache。
-    pub fn madvise_dontneed(&self, start: usize, length: usize) -> Result<(), isize> {
+    pub(super) fn madvise_dontneed(&self, start: usize, length: usize) -> Result<(), isize> {
         let end = start
             .checked_add(length)
             .ok_or_else(|| Errno::EINVAL.as_isize())?;
@@ -3298,11 +3127,11 @@ pub struct MapArea {
     data_frames: Mutex<BTreeMap<VirtPageNum, FrameTracker>>,
     map_type: MapType,
     map_perm: MapPermission,
-    pub is_shared: bool,
+    is_shared: bool,
     /// 阻止换出标志，目前的实现实际上无意义
-    pub is_locked: bool,
+    is_locked: bool,
     // 记录文件信息和页偏移，其中页偏移的语义为映射起始页在文件中的页偏移量
-    pub backing_file: Option<(Arc<dyn File + Send + Sync>, usize)>,
+    backing_file: Option<(Arc<dyn File + Send + Sync>, usize)>,
     /// A private file mapping which initially maps clean page-cache frames.
     /// Writable pages are deliberately installed read-only and become private
     /// through the normal COW fault path on their first store.
@@ -3321,12 +3150,12 @@ pub struct MapArea {
     futex_mapping_id: u64,
     /// Original mapping base used to retain a stable offset after VMA splits.
     futex_mapping_start: VirtPageNum,
-    pub page_size: PageSize,
+    page_size: PageSize,
 }
 
 impl MapArea {
     /// 默认为匿名非文件映射
-    pub fn new(
+    fn new(
         start_va: VirtAddr,
         end_va: VirtAddr,
         map_type: MapType,
@@ -3351,13 +3180,10 @@ impl MapArea {
             futex_mapping_start: start_vpn,
         }
     }
-    pub fn get_vpn_range(&self) -> &VPNRange {
-        &self.vpn_range
-    }
 
     /// Return the frame backing a virtual page, including a page inside a
     /// huge-page mapping whose frame is recorded at the mapping's base VPN.
-    pub fn frame_for_vpn(&self, vpn: VirtPageNum) -> Option<FrameTracker> {
+    pub(super) fn frame_for_vpn(&self, vpn: VirtPageNum) -> Option<FrameTracker> {
         let start = self.vpn_range.get_start().0;
         if vpn.0 < start || vpn >= self.vpn_range.get_end() {
             return None;
@@ -3374,11 +3200,11 @@ impl MapArea {
     /// Whether this VMA is expected to own ordinary page frames in
     /// `data_frames`.  Generic user-buffer pins may fault only these mappings;
     /// PFN-style and kernel mappings need an explicit lifetime protocol.
-    pub fn is_frame_backed_mapping(&self) -> bool {
+    pub(super) fn is_frame_backed_mapping(&self) -> bool {
         matches!(self.map_type, MapType::Framed | MapType::File)
     }
 
-    pub fn from_another(another: &Self) -> Self {
+    fn from_another(another: &Self) -> Self {
         Self {
             vpn_range: VPNRange::new(another.vpn_range.get_start(), another.vpn_range.get_end()),
             data_frames: Mutex::new(BTreeMap::new()),
@@ -3398,7 +3224,7 @@ impl MapArea {
     /// Remove one PTE and return its frame without dropping it.
     ///
     /// The caller must invalidate every active TLB before dropping the frame.
-    pub fn unmap_one(
+    fn unmap_one(
         &mut self,
         page_table: &mut PageTable,
         vpn: VirtPageNum,
@@ -3441,7 +3267,7 @@ impl MapArea {
     }
 
     /// 用于 Split 时复制出相同属性的新区域
-    pub fn clone_meta_with_new_range(&self, start_vpn: VirtPageNum, end_vpn: VirtPageNum) -> Self {
+    fn clone_meta_with_new_range(&self, start_vpn: VirtPageNum, end_vpn: VirtPageNum) -> Self {
         let backing_file = self.backing_file.as_ref().map(|(file, page_offset)| {
             (
                 file.clone(),
@@ -3466,7 +3292,7 @@ impl MapArea {
     }
     /// 尝试分配物理页并建立映射，失败返回 false
     /// 为共享文件映射分配页缓存，为匿名映射分配物理页，私有文件映射分配物理页并从文件读取内容
-    pub fn try_map_one(
+    fn try_map_one(
         &self,
         page_table: &mut PageTable,
         vpn: VirtPageNum,
@@ -3661,7 +3487,7 @@ impl MapArea {
         true
     }
 
-    pub fn map_one(&mut self, page_table: &mut PageTable, vpn: VirtPageNum, page_size: PageSize) {
+    fn map_one(&mut self, page_table: &mut PageTable, vpn: VirtPageNum, page_size: PageSize) {
         // These area kinds intentionally own no physical frame. Preserve the
         // historical no-op contract for eager metadata walks.
         if matches!(self.map_type, MapType::BorrowedKernel | MapType::Guard) {
@@ -3673,7 +3499,7 @@ impl MapArea {
             vpn,
         );
     }
-    pub fn map(&mut self, page_table: &mut PageTable) {
+    fn map(&mut self, page_table: &mut PageTable) {
         let step = self.page_size.num_pages();
         let mut vpn = self.vpn_range.get_start();
         while vpn < self.vpn_range.get_end() {
@@ -3682,7 +3508,7 @@ impl MapArea {
         }
     }
     /// 解除映射时返回被解除映射的帧，用于调用者维护 tlb 刷新和页帧释放顺序
-    pub fn unmap(&mut self, page_table: &mut PageTable) -> Vec<FrameTracker> {
+    fn unmap(&mut self, page_table: &mut PageTable) -> Vec<FrameTracker> {
         let mut frames = Vec::new();
         if self.is_frame_backed_mapping() {
             // Lazy VMAs may span gigabytes while owning only a few pages.
@@ -3712,7 +3538,7 @@ impl MapArea {
         frames
     }
     #[allow(unused)]
-    pub fn shrink_to(
+    fn shrink_to(
         &mut self,
         page_table: &mut PageTable,
         new_end: VirtPageNum,
@@ -3730,7 +3556,7 @@ impl MapArea {
         frames
     }
     #[allow(unused)]
-    pub fn append_to(&mut self, page_table: &mut PageTable, new_end: VirtPageNum) {
+    fn append_to(&mut self, page_table: &mut PageTable, new_end: VirtPageNum) {
         let step = self.page_size.num_pages();
         let mut vpn = self.vpn_range.get_end();
         while vpn < new_end {
@@ -3746,7 +3572,7 @@ impl MapArea {
     }
     /// 只修改边界，不解除映射或新增映射
     #[allow(unused)]
-    pub fn resize(&mut self, new_start: VirtPageNum, new_end: VirtPageNum) {
+    fn resize(&mut self, new_start: VirtPageNum, new_end: VirtPageNum) {
         let old_start = self.vpn_range.get_start();
         if new_start > old_start {
             if let Some((_, page_offset)) = self.backing_file.as_mut() {
@@ -3758,7 +3584,7 @@ impl MapArea {
 
     /// data: start-aligned but maybe with shorter length
     /// assume that all frames were cleared before
-    pub fn copy_data(&mut self, page_table: &mut PageTable, data: &[u8], start_va: usize) {
+    fn copy_data(&mut self, page_table: &mut PageTable, data: &[u8], start_va: usize) {
         assert_eq!(self.map_type, MapType::Framed);
         let mut data_offset: usize = 0;
         let mut current_vpn = self.vpn_range.get_start();
@@ -3779,27 +3605,6 @@ impl MapArea {
             current_vpn.step_by(self.page_size.num_pages());
         }
     }
-    /// 返回这段中的数据（如果framed）
-    /// u8的vec
-    pub fn _get_data(&self, page_table: &mut PageTable) -> Option<Vec<u8>> {
-        if self.map_type != MapType::Framed {
-            None
-        } else {
-            let mut data = Vec::new();
-            let step = self.page_size.num_pages();
-            let mut vpn = self.vpn_range.get_start();
-            while vpn < self.vpn_range.get_end() {
-                let src = &page_table
-                    .translate(vpn)
-                    .unwrap()
-                    .ppn()
-                    .get_bytes_array_with_size(self.page_size);
-                data.extend_from_slice(src);
-                vpn.step_by(step);
-            }
-            Some(data)
-        }
-    }
     pub fn get_map_permission(&self) -> MapPermission {
         self.map_perm
     }
@@ -3814,7 +3619,7 @@ impl MapArea {
         self.vpn_range.contains(vpn)
     }
     /// 将段内数据全部写回文件（如果是共享文件映射）
-    pub fn sync_back_to_file(&mut self) {
+    fn sync_back_to_file(&mut self) {
         if self.is_shared {
             if let Some((file, offset)) = &self.backing_file {
                 let ino = file.ino();
@@ -3830,7 +3635,7 @@ impl MapArea {
 
 #[derive(Copy, Clone, PartialEq, Debug)]
 /// map type for memory set: identical or framed
-pub enum MapType {
+enum MapType {
     Identical,
     // 匿名映射和普通独占物理页
     Framed,

@@ -117,6 +117,7 @@ fn user_access_regression() -> i32 {
 
 fn mapping_query_regression() -> i32 {
     const SYS_BRK: usize = 214;
+    const SYS_MPROTECT: usize = 226;
     const SYS_MINCORE: usize = 232;
     const ENOMEM: isize = -12;
     const EFAULT: isize = -14;
@@ -145,6 +146,21 @@ fn mapping_query_regression() -> i32 {
     let lazy = query(&mut bits) == 0 && bits == [0; 3];
     unsafe { core::ptr::write_volatile(middle as *mut u8, 42) };
     let resident = query(&mut bits) == 0 && bits == [0, 1, 0];
+    // Split around a resident middle page. A kernel copy must respect its new
+    // protection, and restoring write access must retain its original frame.
+    let readonly = syscall(SYS_MPROTECT, [middle, PAGE_SIZE, 1]);
+    let denied = syscall(SYS_MINCORE, [base, PAGE_SIZE, middle]);
+    let intact = unsafe { core::ptr::read_volatile(middle as *const u8) } == 42;
+    let writable = syscall(SYS_MPROTECT, [middle, PAGE_SIZE, PROT_READ_WRITE]);
+    let restored = syscall(SYS_MINCORE, [middle, PAGE_SIZE, middle]);
+    if readonly != 0 || denied != EFAULT || !intact || writable != 0 || restored != 0
+        || unsafe { core::ptr::read_volatile(middle as *const u8) } != 1
+        || query(&mut bits) != 0 || bits != [0, 1, 0]
+    {
+        println!("MAPPING_QUERY_REGRESSION split failed ro={} denied={} rw={} restored={} bits={:?}",
+            readonly, denied, writable, restored, bits);
+        return 1;
+    }
     let bad_output = syscall(SYS_MINCORE, [base, PAGE_SIZE, 1]);
     let removed = syscall(SYSCALL_MUNMAP, [middle, PAGE_SIZE, 0]);
     bits.fill(0xff);

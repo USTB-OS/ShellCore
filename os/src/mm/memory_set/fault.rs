@@ -71,13 +71,16 @@ impl MemorySet {
             return FaultResult::BusError;
         }
         #[cfg(target_arch = "loongarch64")]
-        trace!(
-            "[kernel] unresolved user fault vpn={:#x} pte={:?} heap={:#x} brk={:#x}",
-            vpn.0,
-            entry.map(|pte| pte.bits),
-            self.start_brk.load(Ordering::Relaxed),
-            self.brk.load(Ordering::Relaxed)
-        );
+        {
+            let areas = self.layout.read();
+            trace!(
+                "[kernel] unresolved user fault vpn={:#x} pte={:?} heap={:#x} brk={:#x}",
+                vpn.0,
+                entry.map(|pte| pte.bits),
+                areas.start_brk,
+                areas.brk
+            );
+        }
         FaultResult::Unhandled
     }
 
@@ -87,12 +90,8 @@ impl MemorySet {
             // Keep the tree lookup, VMA state and PTE replacement in one
             // lock-order-consistent transaction. A removed VMA can therefore
             // never be resurrected by a late COW fault.
-            let areas = self.areas.read();
-            let Some(area_arc) = areas
-                .range(..=vpn)
-                .next_back()
-                .map(|(_, area)| Arc::clone(area))
-            else {
+            let areas = self.layout.read();
+            let Some(area_arc) = areas.predecessor(vpn) else {
                 return false;
             };
             let mut area = area_arc.write();
@@ -192,11 +191,8 @@ impl MemorySet {
 
     fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
         // Keep the tree and this VMA stable through the page-table lookup.
-        let areas = self.areas.read();
-        let area_arc = areas
-            .range(..=vpn)
-            .next_back()
-            .map(|(_, area)| Arc::clone(area))?;
+        let areas = self.layout.read();
+        let area_arc = areas.predecessor(vpn)?;
         let area = area_arc.read();
         if !area.contains(vpn) {
             return None;
@@ -206,8 +202,8 @@ impl MemorySet {
 
     fn set_pte_dirty(&self, vpn: VirtPageNum) -> bool {
         let dirty = {
-            let areas = self.areas.read();
-            let Some((_, area_arc)) = areas.range(..=vpn).next_back() else {
+            let areas = self.layout.read();
+            let Some((_, area_arc)) = areas.regions.range(..=vpn).next_back() else {
                 return false;
             };
             let area = area_arc.write();
@@ -245,12 +241,8 @@ impl MemorySet {
         let vpn = VirtAddr::from(bad_addr).std_floor();
 
         let mapped = {
-            let areas = self.areas.read();
-            let Some(area_arc) = areas
-                .range(..=vpn)
-                .next_back()
-                .map(|(_, area)| Arc::clone(area))
-            else {
+            let areas = self.layout.read();
+            let Some(area_arc) = areas.predecessor(vpn) else {
                 return false;
             };
             let area = area_arc.read();
@@ -294,8 +286,8 @@ impl MemorySet {
     /// 保留 RISC-V 的 SIGBUS 判定，处理仍无有效页表项的共享文件映射。
     fn check_mmap_page_fault(&self, bad_addr: usize) -> bool {
         let vpn = VirtAddr::from(bad_addr).std_floor();
-        let areas = self.areas.read();
-        let Some((_, area_arc)) = areas.range(..=vpn).next_back() else {
+        let areas = self.layout.read();
+        let Some((_, area_arc)) = areas.regions.range(..=vpn).next_back() else {
             return false;
         };
         let area = area_arc.read();

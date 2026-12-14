@@ -5,8 +5,9 @@ use super::*;
 impl MemorySet {
     /// 返回有序的地址范围和权限。调用方格式化结果时不持有区域锁。
     pub fn mappings(&self) -> Vec<(core::ops::Range<usize>, MapPermission)> {
-        let areas = self.areas.read();
+        let areas = self.layout.read();
         areas
+            .regions
             .values()
             .map(|entry| {
                 let area = entry.read();
@@ -26,9 +27,13 @@ impl MemorySet {
         let mut vpn = VirtAddr::from(start).std_floor();
         let end = VirtAddr::from(start.checked_add(len).ok_or(Errno::ENOMEM)?).std_ceil();
         let mut result = Vec::new();
-        let areas = self.areas.read();
+        let areas = self.layout.read();
         while vpn < end {
-            let (_, entry) = areas.range(..=vpn).next_back().ok_or(Errno::ENOMEM)?;
+            let (_, entry) = areas
+                .regions
+                .range(..=vpn)
+                .next_back()
+                .ok_or(Errno::ENOMEM)?;
             let area = entry.read();
             if !area.contains(vpn) {
                 return Err(Errno::ENOMEM);
@@ -47,18 +52,17 @@ impl MemorySet {
     }
 
     pub fn debug_dump_areas(&self, badv: Option<usize>, era: Option<usize>) {
-        let areas = self.areas.read();
-        let heap_start_vpn =
-            VirtAddr::from(self.start_brk.load(Ordering::Relaxed) as usize).std_ceil();
-        let brk_end_vpn = VirtAddr::from(self.brk.load(Ordering::Relaxed) as usize).std_ceil();
+        let areas = self.layout.read();
+        let heap_start_vpn = VirtAddr::from(areas.start_brk).std_ceil();
+        let brk_end_vpn = VirtAddr::from(areas.brk).std_ceil();
         println!(
             "[kernel] memory_set: asid={}, start_brk=0x{:x}, brk=0x{:x}, area_count={}",
             self.asid.0,
-            self.start_brk.load(Ordering::Relaxed),
-            self.brk.load(Ordering::Relaxed),
-            areas.len()
+            areas.start_brk,
+            areas.brk,
+            areas.regions.len()
         );
-        for (idx, area_arc) in areas.values().enumerate() {
+        for (idx, area_arc) in areas.regions.values().enumerate() {
             let area = area_arc.read();
             let start = area.vpn_range.get_start().0 * PAGE_SIZE;
             let end = area.vpn_range.get_end().0 * PAGE_SIZE;

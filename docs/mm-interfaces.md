@@ -20,6 +20,12 @@
 
 前三轮可调用入口依次为 159、70、68 个。本轮将 2 个内部补页方法收回，同时用 3 个缓冲区方法替代公开构造器和直接访问向量的做法，用户访问组数量保持不变。共享页缓存同步改从 `fs` 导出。第 2 组按当前主要职责计入 RISC-V 的内核缓冲区翻译。
 
+## 地址空间内部结构
+
+`MemorySet` 持有 ASID、软件身份、布局锁和页表锁。[layout.rs](../os/src/mm/memory_set/layout.rs) 将区域树、堆起点和当前堆顶放在同一把读写锁下。拆分映射时，[area.rs](../os/src/mm/memory_set/area.rs) 分割范围和驻留帧，布局层在写锁内登记右侧区域。
+
+[elf.rs](../os/src/mm/memory_set/elf.rs) 负责解析主程序与解释器并建立初始布局。[kernel.rs](../os/src/mm/memory_set/kernel.rs) 建立内核映射和跳板。[mapping.rs](../os/src/mm/memory_set/mapping.rs) 管理堆与映射变更。[fork.rs](../os/src/mm/memory_set/fork.rs) 在父布局读锁内复制区域和堆边界，并协调写时复制与 TLB 刷新。
+
 ## 1. 初始化与统计
 
 - `init(boot_info)` 发现启动布局，初始化堆、页帧和内核地址空间。RISC-V 安装页表后在内部运行 `remap_test`，检查代码、只读数据和可写数据的保护位。

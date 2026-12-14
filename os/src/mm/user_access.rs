@@ -69,11 +69,8 @@ fn pin_user_segment(
     }
 
     let vpn = va.std_floor();
-    let areas = mm.areas.read();
-    let area = areas
-        .range(..=vpn)
-        .next_back()
-        .map(|(_, area)| Arc::clone(area));
+    let layout = mm.layout.read();
+    let area = layout.predecessor(vpn);
 
     let Some(area) = area else {
         // The user trampoline is intentionally not represented by a VMA.  It

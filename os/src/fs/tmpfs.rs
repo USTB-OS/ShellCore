@@ -11,8 +11,7 @@ use crate::fs::Dentry;
 use crate::fs::ROOT_DENTRY;
 use crate::mm::frame_alloc;
 use crate::mm::PageSize::Page4K;
-use crate::mm::PageSize;
-use crate::mm::{FrameTracker, PhysPageNum};
+use crate::mm::FrameTracker;
 use crate::syscall::errno::Errno;
 use crate::syscall::fs::Statfs;
 use alloc::collections::BTreeMap;
@@ -81,7 +80,7 @@ impl super::VfsInode for TmpfsFileInode {
             let bytes_to_read = core::cmp::min(read_len - buf_idx, PAGE_SIZE - page_inner_offset);
 
             if let Some(frame) = pages.get(&page_idx) {
-                let src = &frame.ppn.get_bytes_array()
+                let src = &frame.get_bytes_array()
                     [page_inner_offset..page_inner_offset + bytes_to_read];
                 buf[buf_idx..buf_idx + bytes_to_read].copy_from_slice(src);
             } else {
@@ -115,7 +114,7 @@ impl super::VfsInode for TmpfsFileInode {
                     .expect("[Tmpfs] Failed to allocate physical page frame")
             });
 
-            let dest = &mut frame.ppn.get_bytes_array()
+            let dest = &mut frame.get_bytes_array()
                 [page_inner_offset..page_inner_offset + bytes_to_write];
             dest.copy_from_slice(&buf[buf_idx..buf_idx + bytes_to_write]);
 
@@ -147,25 +146,21 @@ impl super::VfsInode for TmpfsFileInode {
         // 扩张：tmpfs 用惰性分配策略，跳过
         true
     }
-    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         let mut frames = self.pages.lock();
         // 如果 mmap 映射的页超出了当前文件大小，Linux 允许直接分配空白页给它
-        let frame = frames.entry(page_offset).or_insert_with(|| {
-            let f = frame_alloc(Page4K).unwrap();
-            f.get_bytes_array().fill(0);
-            f
-        });
-        let page_cache = crate::mm::mmap::PageCache::from_frame(frame.clone());
+        let frame = frames.entry(page_offset).or_insert_with(|| frame_alloc(Page4K).unwrap());
+        let page_cache = crate::fs::PageCache::from_frame(frame.clone());
         Some(Arc::new(page_cache))
     }
-    fn get_file_page(&self, page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_file_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         if let Some(frame) = self.pages.lock().get(&page_offset).cloned() {
-            return Some(Arc::new(crate::mm::mmap::PageCache::from_frame(frame)));
+            return Some(Arc::new(crate::fs::PageCache::from_frame(frame)));
         }
         // A sparse tmpfs hole is logically zero-filled.  Do not insert a
         // synthetic page into the file just to service an executable read.
         let frame = frame_alloc(Page4K)?;
-        Some(Arc::new(crate::mm::mmap::PageCache::from_frame(frame)))
+        Some(Arc::new(crate::fs::PageCache::from_frame(frame)))
     }
     fn ino(&self) -> u64 {
         self.stat.lock().ino

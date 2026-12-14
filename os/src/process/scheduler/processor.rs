@@ -99,15 +99,14 @@ pub fn current_user_token() -> usize {
 /// Clone the current task's address-space handle under a short task-inner
 /// lock.  User-pointer helpers take this handle directly; they must not use a
 /// hardware token to recover the address space through a global registry.
-pub fn current_user_mm() -> Arc<MemorySet> {
-    let task = current_task().expect("user pointer access without a current task");
-    let mm = task
-        .inner_exclusive_access()
-        .mm
-        .as_ref()
-        .cloned()
-        .expect("user task has no mm");
+pub fn try_current_user_mm() -> Option<Arc<MemorySet>> {
+    let task = current_task()?;
+    let mm = task.inner_exclusive_access().mm.clone();
     mm
+}
+
+pub fn current_user_mm() -> Arc<MemorySet> {
+    try_current_user_mm().expect("user task has no mm")
 }
 
 pub fn current_user_asid() -> usize {

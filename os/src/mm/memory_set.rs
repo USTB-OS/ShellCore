@@ -1,3 +1,8 @@
+mod fault;
+mod query;
+
+pub use fault::{FaultAccess, FaultResult};
+
 use super::id::*;
 use super::{frame_alloc, FrameTracker};
 use super::{pte::*, PTEFlags, PageTable};
@@ -9,7 +14,6 @@ use crate::arch::config::*;
 use crate::fs::File;
 use crate::mm::PageSize::Page4K;
 use crate::mm::{boot_memory, get_free_frames, mmap, UserBuffer, UserBufferSegment};
-use crate::process::signal::frame;
 use crate::syscall::errno::Errno;
 use crate::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use alloc::collections::BTreeMap;
@@ -43,12 +47,59 @@ lazy_static! {
     /// The kernel's initial memory mapping(kernel address space)
     ///
     /// 不含内核栈的映射，内核栈由栈分配器在每个线程创建时单独映射
-    pub static ref KERNEL_SPACE: MemorySet = MemorySet::new_kernel();
+    pub(super) static ref KERNEL_SPACE: MemorySet = MemorySet::new_kernel();
 }
 
 /// the kernel token
 pub fn kernel_token() -> usize {
     KERNEL_SPACE.token()
+}
+
+/// exec 和退出放弃当前地址空间时，先刷新旧翻译，再切换到目标页表。
+#[cfg(target_arch = "riscv64")]
+pub fn replace_current_mm(old: Option<&MemorySet>, next: Option<&MemorySet>) {
+    if let Some(old) = old {
+        old.flush_tlb_targets();
+    }
+    super::switch_mm(next.map_or_else(kernel_token, MemorySet::token));
+}
+
+/// 建立内核栈映射。栈编号和复用策略由进程模块负责。
+pub fn map_kernel_stack(bottom: usize, top: usize) {
+    KERNEL_SPACE.push(
+        MapArea::new(
+            bottom.into(),
+            top.into(),
+            MapType::Framed,
+            MapPermission::R | MapPermission::W,
+            PageSize::Page4K,
+        ),
+        None,
+        bottom,
+    );
+    #[cfg(target_arch = "riscv64")]
+    flush_kernel_tlb_targets();
+}
+
+/// 先撤销映射，再刷新共享内核页表的翻译，最后释放页帧。
+pub fn unmap_kernel_stack(bottom: usize) {
+    let frames = KERNEL_SPACE.remove_area_with_start_vpn(VirtAddr::from(bottom).std_floor());
+    #[cfg(target_arch = "riscv64")]
+    flush_kernel_tlb_targets();
+    drop(frames);
+}
+
+/// RISC-V 驱动使用内核缓冲区的物理起点。直接映射范围由启动布局决定。
+#[cfg(target_arch = "riscv64")]
+pub fn kernel_buffer_phys(addr: usize, len: usize) -> Option<PhysAddr> {
+    let memory = boot_memory();
+    let end = addr.checked_add(len)?;
+    if addr >= (memory.memory_start | UNCACHED_KERNEL_BASE)
+        && end <= (memory.memory_end | UNCACHED_KERNEL_BASE)
+    {
+        return Some(PhysAddr::from(addr & !UNCACHED_KERNEL_BASE));
+    }
+    KERNEL_SPACE.translate_va(VirtAddr::from(addr))
 }
 
 static NEXT_MEMORY_SET_ID: AtomicU64 = AtomicU64::new(1);
@@ -374,7 +425,7 @@ fn parse_elf64_file(file: &(dyn File + Send + Sync)) -> Option<ParsedElf> {
 
 /// Invalidate shared kernel mappings under every active user ASID.
 #[cfg(target_arch = "riscv64")]
-pub fn flush_kernel_tlb_targets() {
+fn flush_kernel_tlb_targets() {
     use core::sync::atomic::{fence, Ordering};
 
     fence(Ordering::SeqCst);
@@ -429,12 +480,12 @@ pub struct MemorySet {
     /// Monotonic address-space identity used by private/anonymous futex keys.
     mm_id: u64,
     /// 起始页号（含）-> 映射区域
-    pub areas: Arc<RwLock<BTreeMap<VirtPageNum, Arc<VersionedArea>>>>,
+    pub(super) areas: RwLock<BTreeMap<VirtPageNum, Arc<VersionedArea>>>,
     /// 页表，单独持有自身页帧
     /// Address translation is always passed this `MemorySet` explicitly, so
     /// a caller-held `Arc<MemorySet>` keeps the page table alive throughout
     /// the pin/fault-in operation.
-    pub(super) page_table: Arc<RwLock<PageTable>>,
+    pub(super) page_table: RwLock<PageTable>,
     /// 约定下面两个值只能持有 areas 的读锁时访问，避免在修改映射时被其他线程修改
     /// 当前程序断点
     brk: AtomicU64,
@@ -443,7 +494,7 @@ pub struct MemorySet {
 }
 
 /// 区域元数据由读写锁保护。写入期间序号为奇数，释放写锁时恢复为偶数。
-pub struct VersionedArea {
+pub(super) struct VersionedArea {
     state: RwLock<MapArea>,
     sequence: AtomicU64,
 }
@@ -456,7 +507,7 @@ impl VersionedArea {
         }
     }
 
-    pub fn read(&self) -> VersionedAreaReadGuard<'_> {
+    pub(super) fn read(&self) -> VersionedAreaReadGuard<'_> {
         VersionedAreaReadGuard {
             guard: self.state.read(),
         }
@@ -472,7 +523,7 @@ impl VersionedArea {
     }
 }
 
-pub struct VersionedAreaReadGuard<'a> {
+pub(super) struct VersionedAreaReadGuard<'a> {
     guard: RwLockReadGuard<'a, MapArea>,
 }
 
@@ -525,13 +576,13 @@ impl MemorySet {
 
     /// Create a new empty `MemorySet`.
     fn new_bare() -> Self {
-        let page_table = Arc::new(RwLock::new(PageTable::new()));
+        let page_table = RwLock::new(PageTable::new());
         let asid: ASIDHandle = asid_alloc().into();
         let memory_set = Self {
             page_table,
             asid,
             mm_id: memory_set_id_alloc(),
-            areas: Arc::new(RwLock::new(BTreeMap::new())),
+            areas: RwLock::new(BTreeMap::new()),
             brk: AtomicU64::new(0),
             start_brk: AtomicU64::new(0),
         };
@@ -560,7 +611,7 @@ impl MemorySet {
     /// to be reachable through that PTE. OpenSBI completes remote fences before
     /// returning, so callers may safely drop such frames afterwards.
     #[cfg(target_arch = "riscv64")]
-    pub fn flush_tlb_targets(&self) {
+    fn flush_tlb_targets(&self) {
         use core::sync::atomic::{fence, Ordering};
 
         // Publish the PTE update before observing the active-hart set. A hart
@@ -582,44 +633,27 @@ impl MemorySet {
     }
 
     #[cfg(target_arch = "loongarch64")]
-    pub fn flush_tlb_targets(&self) {
+    fn flush_tlb_targets(&self) {
         crate::arch::mm::tlb::flush_tlb_targets(self.token(), self.asid());
     }
 
     /// 只刷新本核 TLB
     ///
     /// 用于“无效 -> 有效”的新映射和置脏位：远程核从未缓存过有效翻译
-    pub fn flush_tlb_local(&self) {
+    fn flush_tlb_local(&self) {
         crate::arch::mm::flush_tlb_for_asid(self.asid());
     }
-    /// 快照所有区域（调试/只读遍历用），调用方自行 lock 每个区域。
-    fn area_snapshot(&self) -> Vec<Arc<VersionedArea>> {
-        self.areas.read().values().cloned().collect()
-    }
-
-    /// 堆区起点，program break 不允许低于该值。
-    pub fn start_brk(&self) -> usize {
-        let _guard = self.areas.read();
-        self.start_brk.load(Ordering::Relaxed) as usize
-    }
-
-    /// 返回当前 program break（字节粒度）。
-    pub fn current_brk(&self) -> usize {
-        let _guard = self.areas.read();
-        self.brk.load(Ordering::Relaxed) as usize
-    }
-
-    /// 调整当前任务的 program break，并把堆区补充填满或收缩
-    pub(super) fn change_program_brk(&self, addr: usize) -> Result<usize, i32> {
+    /// 地址为零时查询堆顶，其他值按字节调整堆顶。
+    pub fn brk(&self, addr: usize) -> Result<usize, isize> {
+        if addr == 0 {
+            let _guard = self.areas.read();
+            return Ok(self.brk.load(Ordering::Relaxed) as usize);
+        }
         let mut areas = self.areas.write();
         let old_brk = self.brk.load(Ordering::Relaxed) as usize;
-        if addr == 0 {
-            drop(areas);
-            return Ok(old_brk);
-        }
         let start_brk = self.start_brk.load(Ordering::Relaxed) as usize;
         if addr < start_brk {
-            return Err(Errno::ENOMEM.as_isize() as i32);
+            return Err(Errno::ENOMEM.as_isize());
         }
 
         let old_top = VirtAddr::from(old_brk).std_ceil();
@@ -632,9 +666,9 @@ impl MemorySet {
         }
 
         if addr > old_brk {
-            let pages = (new_top.0 - old_top.0) / PAGE_SIZE;
+            let pages = new_top.0 - old_top.0;
             if get_free_frames() < pages {
-                return Err(Errno::ENOMEM.as_isize() as i32);
+                return Err(Errno::ENOMEM.as_isize());
             }
             self.grow_heap_locked(&mut areas, old_top.into(), new_top.into(), start_brk)?;
         } else {
@@ -657,7 +691,7 @@ impl MemorySet {
         from: VirtAddr,
         to: VirtAddr,
         start_brk: usize,
-    ) -> Result<(), i32> {
+    ) -> Result<(), isize> {
         let from_vpn = from.std_ceil();
         let to_vpn = to.std_ceil();
         if to_vpn <= from_vpn {
@@ -683,7 +717,7 @@ impl MemorySet {
             }
         }
         if conflict {
-            return Err(Errno::ENOMEM.as_isize() as i32);
+            return Err(Errno::ENOMEM.as_isize());
         }
         if let Some(target) = target {
             let mut area = target.write();
@@ -722,7 +756,7 @@ impl MemorySet {
         from: VirtAddr,
         to: VirtAddr,
         start_brk: usize,
-    ) -> Result<(), i32> {
+    ) -> Result<(), isize> {
         let from_vpn = from.std_ceil();
         let to_vpn = to.std_ceil();
         if to_vpn >= from_vpn {
@@ -758,29 +792,15 @@ impl MemorySet {
             areas.remove(key);
         }
         if !found {
-            return Err(Errno::ENOMEM.as_isize() as i32);
+            return Err(Errno::ENOMEM.as_isize());
         }
         // 先刷 TLB 保证旧帧不再能被硬件访问再释放
         self.flush_tlb_targets();
         drop(frames);
         Ok(())
     }
-    /// Assume that no conflicts.
-    pub fn insert_framed_area(
-        &self,
-        start_va: VirtAddr,
-        end_va: VirtAddr,
-        permission: MapPermission,
-        page_size: PageSize,
-    ) {
-        self.push(
-            MapArea::new(start_va, end_va, MapType::Framed, permission, page_size),
-            None,
-            start_va.into(),
-        );
-    }
     /// 移除映射区域，返回被解除映射的页帧
-    pub fn remove_area_with_start_vpn(&self, start_vpn: VirtPageNum) -> Vec<FrameTracker> {
+    fn remove_area_with_start_vpn(&self, start_vpn: VirtPageNum) -> Vec<FrameTracker> {
         let mut areas = self.areas.write();
         if let Some(area_arc) = areas.get(&start_vpn).cloned() {
             let mut area = area_arc.write();
@@ -811,7 +831,7 @@ impl MemorySet {
         let mut pt = self.page_table.write();
         area.map(&mut pt);
         if let Some(data) = data {
-            area.copy_data(&mut pt, data, start_va);
+            area.copy_data(data, start_va);
         }
         drop(pt);
         drop(area);
@@ -1822,35 +1842,12 @@ impl MemorySet {
                     }
                 }
             } else {
-                let new_area: MapArea = MapArea::from_another(&area);
+                // 恒等映射和窗口映射的物理页号由虚拟页号决定。
+                // push 已为子进程建立相同映射，无需把物理页复制到自身。
+                debug_assert!(matches!(map_type, MapType::Identical | MapType::Windowed));
+                let new_area = MapArea::from_another(&area);
                 let start_va: VirtAddr = new_area.vpn_range.get_start().into();
                 memory_set.push(new_area, None, start_va.0);
-                let step = page_size.num_pages();
-                let mut vpn = vpn_range.get_start();
-                while vpn < vpn_range.get_end() {
-                    if let Some(src_pte) = user_space.page_table.read().translate(vpn) {
-                        if src_pte.is_valid() {
-                            let src_ppn = src_pte.ppn();
-                            let dst_ppn = {
-                                let mut child_pt = memory_set.page_table.write();
-                                if child_pt.translate(vpn).is_none()
-                                    || !child_pt.translate(vpn).unwrap().is_valid()
-                                {
-                                    child_pt.translate_create(vpn, page_size);
-                                }
-                                child_pt.translate(vpn).unwrap().ppn()
-                            };
-                            // 按实际页大小拷贝全部数据（大页需拷贝多个基本页）
-                            let num_pages = page_size.num_pages();
-                            for i in 0..num_pages {
-                                PhysPageNum(dst_ppn.0 + i)
-                                    .get_bytes_array()
-                                    .copy_from_slice(PhysPageNum(src_ppn.0 + i).get_bytes_array());
-                            }
-                        }
-                    }
-                    vpn.step_by(step);
-                }
             }
         }
         // 复制 brk 与堆起点
@@ -1870,235 +1867,11 @@ impl MemorySet {
         memory_set.install_kernel_space();
         memory_set
     }
-    pub fn handle_cow_fault(&self, bad_addr: usize) -> bool {
-        let vpn = VirtAddr::from(bad_addr).std_floor();
-        let old_frame = {
-            // Keep the tree lookup, VMA state and PTE replacement in one
-            // lock-order-consistent transaction. A removed VMA can therefore
-            // never be resurrected by a late COW fault.
-            let areas = self.areas.read();
-            let Some(area_arc) = areas
-                .range(..=vpn)
-                .next_back()
-                .map(|(_, area)| Arc::clone(area))
-            else {
-                return false;
-            };
-            let mut area = area_arc.write();
-            if !area.contains(vpn)
-                || area.map_type == MapType::Guard
-                || area.is_shared
-                || !area.map_perm.contains(MapPermission::W)
-            {
-                return false;
-            }
-
-            let page_size = area.page_size;
-            let map_perm = area.map_perm;
-            let area_start = area.vpn_range.get_start().0;
-            let page_count = page_size.num_pages();
-            let base_vpn =
-                VirtPageNum(area_start + ((vpn.0 - area_start) / page_count) * page_count);
-            let mut pt = self.page_table.write();
-            let Some(pte) = pt.translate(vpn) else {
-                return false;
-            };
-            if !pte.is_valid() || pte.writable() {
-                return false;
-            }
-
-            let Some(tracked_frame) = area.frame_for_vpn(vpn) else {
-                return false;
-            };
-            if tracked_frame.page_size != page_size || tracked_frame.ppn != pte.ppn() {
-                return false;
-            }
-
-            let old_ppn = pte.ppn();
-
-            let Some(new_frame) = frame_alloc(page_size) else {
-                return false;
-            };
-            let new_ppn = new_frame.ppn;
-            // 按实际页大小拷贝全部数据（大页需拷贝多个基本页）
-            for i in 0..page_count {
-                PhysPageNum(new_ppn.0 + i)
-                    .get_bytes_array()
-                    .copy_from_slice(PhysPageNum(old_ppn.0 + i).get_bytes_array());
-            }
-
-            // The VMA owns the replacement before its PTE is made visible.
-            let old_frame = area.data_frames.lock().insert(base_vpn, new_frame);
-            let pte_flags = PTEFlags::from_bits(map_perm.bits).unwrap();
-            pt.set_entry(vpn, new_ppn, pte_flags);
-            old_frame
-        };
-
-        #[cfg(any(target_arch = "loongarch64", target_arch = "riscv64"))]
-        self.flush_tlb_targets();
-        drop(old_frame);
-        true
-    }
-    /// Resolve a COW transition, or observe that another writable pin resolved
-    /// it after this caller's first PTE check. The latter is a valid optimistic
-    /// retry outcome rather than an invalid user pointer.
-    fn resolve_cow_or_observe_writable(&self, bad_addr: usize) -> bool {
-        let vpn = VirtAddr::from(bad_addr).std_floor();
-        self.handle_cow_fault(bad_addr)
-            || self
-                .page_table
-                .read()
-                .translate(vpn)
-                .is_some_and(|pte| pte.is_valid() && pte.writable())
-    }
-
-    //用于内核态给用户空间写入数据，判断是否是copy页时使用
-    pub fn ensure_writable_user_range(
-        &self,
-        start: usize,
-        len: usize,
-    ) -> bool {
-        if len == 0 {
-            return true;
-        }
-        let page_size = {
-            let areas = self.areas.read();
-            let mut found = None;
-            for area_arc in areas.values() {
-                let area = area_arc.read();
-                if VirtAddr::from(start) >= area.vpn_range.get_start().into()
-                    && VirtAddr::from(start) < area.vpn_range.get_end().into()
-                {
-                    found = Some(area.page_size);
-                    break;
-                }
-            }
-            match found {
-                Some(ps) => ps,
-                None => return false,
-            }
-        };
-        let mut vpn = VirtAddr::from(start).std_floor();
-        let end_vpn = VirtAddr::from(start + len - 1).std_floor();
-        loop {
-            let page_start = vpn.0 * PAGE_SIZE;
-            let ready = {
-                let pt = self.page_table.read();
-                match pt.translate(vpn) {
-                    Some(pte) if pte.is_valid() && pte.writable() => true,
-                    _ => false,
-                }
-            };
-            if !ready {
-                let valid = {
-                    let pt = self.page_table.read();
-                    pt.translate(vpn).map_or(false, |pte| pte.is_valid())
-                };
-                if valid {
-                    if !self.resolve_cow_or_observe_writable(page_start) {
-                        return false;
-                    }
-                } else {
-                    if !self.handle_page_fault(page_start) {
-                        return false;
-                    }
-                    let writable = {
-                        let pt = self.page_table.read();
-                        pt.translate(vpn)
-                            .is_some_and(|pte| pte.is_valid() && pte.writable())
-                    };
-                    if !writable && !self.resolve_cow_or_observe_writable(page_start) {
-                        return false;
-                    }
-                }
-            }
-            if vpn == end_vpn {
-                break;
-            }
-            vpn.step_by(page_size.num_pages());
-        }
-        true
-    }
-    pub fn ensure_readable_user_range(&self, start: usize, len: usize) -> bool {
-        if len == 0 {
-            return true;
-        }
-        let page_size = {
-            let areas = self.areas.read();
-            let mut found = None;
-            for area_arc in areas.values() {
-                let area = area_arc.read();
-                if VirtAddr::from(start) >= area.vpn_range.get_start().into()
-                    && VirtAddr::from(start) < area.vpn_range.get_end().into()
-                {
-                    found = Some(area.page_size);
-                    break;
-                }
-            }
-            match found {
-                Some(ps) => ps,
-                None => return false,
-            }
-        };
-
-        let mut vpn = VirtAddr::from(start).std_floor();
-        let end_vpn = VirtAddr::from(start + len - 1).std_floor();
-        loop {
-            let page_start = vpn.0 * PAGE_SIZE;
-            let ready = {
-                let pt = self.page_table.read();
-                match pt.translate(vpn) {
-                    Some(pte) if pte.is_valid() && pte.readable() => true,
-                    _ => false,
-                }
-            };
-            if !ready {
-                let valid = {
-                    let pt = self.page_table.read();
-                    pt.translate(vpn).map_or(false, |pte| pte.is_valid())
-                };
-                if valid {
-                    return false;
-                }
-                if !self.handle_page_fault(page_start) {
-                    return false;
-                }
-                let ok = {
-                    let pt = self.page_table.read();
-                    pt.translate(vpn)
-                        .map_or(false, |pte| pte.is_valid() && pte.readable())
-                };
-                if !ok {
-                    return false;
-                }
-            }
-            if vpn == end_vpn {
-                break;
-            }
-            vpn.step_by(page_size.num_pages());
-        }
-        true
-    }
-
-    pub fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
-        // Keep the tree and this VMA stable through the page-table lookup.
-        let areas = self.areas.read();
-        let area_arc = areas
-            .range(..=vpn)
-            .next_back()
-            .map(|(_, area)| Arc::clone(area))?;
-        let area = area_arc.read();
-        if !area.contains(vpn) {
-            return None;
-        }
-        self.page_table.read().translate(vpn)
-    }
-
     /// 将虚拟地址翻译为物理地址
     /// 
     /// 仅允许用于**内核空间**地址翻译
     /// （因为只有内核空间页表满足 'static，能保证映射不变）
-    pub fn translate_va(&self, va: VirtAddr) -> Option<PhysAddr> {
+    fn translate_va(&self, va: VirtAddr) -> Option<PhysAddr> {
         let vpn = va.std_floor();
         let areas = self.areas.read();
         let area_arc = areas
@@ -2122,7 +1895,8 @@ impl MemorySet {
     /// Shared mappings use stable backing-object identities, never the current
     /// PTE or physical frame. This keeps waiters and wakers together across
     /// lazy population, COW, page-cache replacement, and TLB invalidation.
-    pub fn futex_key(&self, va: VirtAddr, private_requested: bool) -> Option<FutexKey> {
+    pub fn futex_key(&self, addr: usize, private_requested: bool) -> Option<FutexKey> {
+        let va = VirtAddr::from(addr);
         let vpn = va.std_floor();
         let areas = self.areas.read();
         let area_arc = areas
@@ -2165,59 +1939,6 @@ impl MemorySet {
                 .checked_mul(PAGE_SIZE)?
                 .checked_add(mapping_offset)?,
         })
-    }
-    #[cfg(target_arch = "loongarch64")]
-    pub fn set_pte_dirty(&self, vpn: VirtPageNum) -> bool {
-        let dirty = {
-            let areas = self.areas.read();
-            let Some((_, area_arc)) = areas.range(..=vpn).next_back() else {
-                return false;
-            };
-            let area = area_arc.write();
-            if !area.contains(vpn) {
-                return false;
-            }
-            let mut pt = self.page_table.write();
-            if let Some((pte, _)) = pt.find_pte_mut(vpn) {
-                pte.set_dirty();
-                true
-            } else {
-                false
-            }
-        };
-        if dirty {
-            self.flush_tlb_local();
-        }
-        dirty
-    }
-    #[cfg(target_arch = "riscv64")]
-    pub fn set_pte_dirty(&self, vpn: VirtPageNum) -> bool {
-        let need_flush = {
-            let areas = self.areas.read();
-            let Some((_, area_arc)) = areas.range(..=vpn).next_back() else {
-                return false;
-            };
-            let area = area_arc.write();
-            if !area.contains(vpn) {
-                return false;
-            }
-            let mut pt = self.page_table.write();
-            if let Some((pte, _)) = pt.find_pte_mut(vpn) {
-                let flags = pte.flags();
-                if pte.is_valid() && pte.writable() && !flags.contains(PTEFlags::D) {
-                    pte.set_dirty();
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        };
-        if need_flush {
-            self.flush_tlb_local();
-        }
-        need_flush
     }
     /// 写回共享映射页面内容
     fn sync_shared_pages(&self) {
@@ -2405,7 +2126,7 @@ impl MemorySet {
 
     /// munmap 实现
     /// 现在的实现允许取消映射包括堆区等，堆区现由单独字段维护
-    pub(super) fn munmap(&self, start: usize, length: usize) -> Result<(), isize> {
+    pub fn munmap(&self, start: usize, length: usize) -> Result<(), isize> {
         let mut areas = self.areas.write();
         let released_frames = self.munmap_locked(&mut areas, start, length);
 
@@ -2531,7 +2252,7 @@ impl MemorySet {
 
     /// 丢弃驻留页但保留虚拟映射。匿名页重新分配为零页，私有文件页重新
     /// 从文件读取，共享文件页则在下次访问时重新映射对应的 page cache。
-    pub(super) fn madvise_dontneed(&self, start: usize, length: usize) -> Result<(), isize> {
+    fn madvise_dontneed(&self, start: usize, length: usize) -> Result<(), isize> {
         let end = start
             .checked_add(length)
             .ok_or_else(|| Errno::EINVAL.as_isize())?;
@@ -2570,12 +2291,60 @@ impl MemorySet {
         Ok(())
     }
 
+    /// 参数已按页对齐。优先保留原地址，再尝试移动私有匿名页的所有权。
+    pub fn mremap(
+        &self,
+        old: usize,
+        old_len: usize,
+        new_len: usize,
+        may_move: bool,
+    ) -> Result<usize, isize> {
+        if new_len < old_len {
+            self.munmap(old + new_len, old_len - new_len)
+                .map_err(|_| Errno::EINVAL.as_isize())?;
+            return Ok(old);
+        }
+        if new_len == old_len || self.mremap_inplace(old, old_len, new_len).is_ok() {
+            return Ok(old);
+        }
+        if !may_move {
+            return Err(Errno::ENOMEM.as_isize());
+        }
+        match self.mremap_move_private_anon(old, old_len, new_len) {
+            Err(errno) if errno == Errno::EINVAL.as_isize() => {}
+            result => return result,
+        }
+
+        // 沿用文件、共享映射和部分 VMA 的复制回退路径。
+        let new = self.mmap(
+            0,
+            new_len,
+            mmap::MMapProt::PROT_READ | mmap::MMapProt::PROT_WRITE,
+            mmap::MMapFlags::MAP_PRIVATE | mmap::MMapFlags::MAP_ANONYMOUS,
+            None,
+            0,
+        )?;
+        let copied = super::pin_user_readable(self, old as *const u8, old_len).and_then(|src| {
+            let dst = super::pin_user_writable(self, new as *mut u8, old_len)?;
+            Ok(src.read_into_buffer(dst) as usize)
+        });
+        if !matches!(copied, Ok(n) if n == old_len) {
+            let _ = self.munmap(new, new_len);
+            return Err(Errno::EFAULT.as_isize());
+        }
+        if let Err(errno) = self.munmap(old, old_len) {
+            let _ = self.munmap(new, new_len);
+            return Err(errno);
+        }
+        Ok(new)
+    }
+
     /// mremap 的就地扩容（仅匿名映射）
     ///
     /// 调用方保证 old_addr/new_size/old_size 均已按页对齐、new_size > old_size。
     /// 仅当 old 区域是匿名映射且扩展区间无冲突时才能原地扩大；
-    /// 其余情况返回 ENOMEM，由 sys_mremap 回退到“新映射 + 拷贝 + 解除旧映射”。
-    pub fn mremap_inplace(
+    /// 其余情况返回 ENOMEM，由 mremap 决定是否尝试移动。
+    fn mremap_inplace(
         &self,
         old_addr: usize,
         old_size: usize,
@@ -2625,7 +2394,7 @@ impl MemorySet {
     /// similarly need separate backing-offset handling.  Restricting this
     /// first path to private anonymous 4 KiB mappings keeps their existing
     /// COW, frame ownership and lazy-allocation semantics intact.
-    pub fn mremap_move_private_anon(
+    fn mremap_move_private_anon(
         &self,
         old_addr: usize,
         old_size: usize,
@@ -2968,137 +2737,6 @@ impl MemorySet {
 
         Ok(())
     }
-
-    /// Resolve a lazy fault inside an existing user VMA.
-    ///
-    /// The stack is a fixed, sparse VMA, so a fault never changes a VMA range
-    /// or tree key.  Keep the VMA tree and metadata stable until the new PTE
-    /// is committed: `areas.read -> area.read -> page_table.write`.
-    #[no_mangle]
-    #[inline(never)]
-    pub fn handle_page_fault(&self, bad_addr: usize) -> bool {
-        let vpn = VirtAddr::from(bad_addr).std_floor();
-
-        let mapped = {
-            let areas = self.areas.read();
-            let Some(area_arc) = areas
-                .range(..=vpn)
-                .next_back()
-                .map(|(_, area)| Arc::clone(area))
-            else {
-                return false;
-            };
-            let area = area_arc.read();
-            if !area.contains(vpn) {
-                return false;
-            }
-            if area.map_type == MapType::Guard
-                || !area.map_perm.contains(MapPermission::U)
-                || !area
-                    .map_perm
-                    .intersects(MapPermission::R | MapPermission::W | MapPermission::X)
-            {
-                return false;
-            }
-
-            let page_size = area.page_size;
-            let mut pt = self.page_table.write();
-            if pt.translate(vpn).is_some_and(|pte| pte.is_valid()) {
-                // A concurrent fault may have won the race.  The trap path
-                // rechecks the requested permission and refreshes its local
-                // TLB before retrying.
-                false
-            } else {
-                area.try_map_one(&mut pt, vpn, page_size)
-            }
-        };
-        if !mapped {
-            return false;
-        }
-        #[cfg(target_arch = "riscv64")]
-        self.flush_tlb_local();
-        #[cfg(target_arch = "loongarch64")]
-        {
-            self.flush_tlb_local();
-            unsafe { asm!("ibar 0") };
-        }
-        true
-    }
-
-    pub fn debug_dump_areas(&self, badv: Option<usize>, era: Option<usize>) {
-        let areas = self.areas.read();
-        let heap_start_vpn =
-            VirtAddr::from(self.start_brk.load(Ordering::Relaxed) as usize).std_ceil();
-        let brk_end_vpn = VirtAddr::from(self.brk.load(Ordering::Relaxed) as usize).std_ceil();
-        println!(
-            "[kernel] memory_set: asid={}, start_brk=0x{:x}, brk=0x{:x}, area_count={}",
-            self.asid.0,
-            self.start_brk.load(Ordering::Relaxed),
-            self.brk.load(Ordering::Relaxed),
-            areas.len()
-        );
-        for (idx, area_arc) in areas.values().enumerate() {
-            let area = area_arc.read();
-            let start = area.vpn_range.get_start().0 * PAGE_SIZE;
-            let end = area.vpn_range.get_end().0 * PAGE_SIZE;
-            let badv_hit = badv
-                .map(|addr| addr >= start && addr < end)
-                .unwrap_or(false);
-            let era_hit = era.map(|addr| addr >= start && addr < end).unwrap_or(false);
-            let is_brk = area.vpn_range.get_start() >= heap_start_vpn
-                && area.vpn_range.get_start() < brk_end_vpn;
-            println!(
-                "[kernel] area[{}] [0x{:x}, 0x{:x}) {:?}{}{}{}",
-                idx,
-                start,
-                end,
-                area.map_perm,
-                if is_brk { " [brk]" } else { "" },
-                if badv_hit { " [BADV]" } else { "" },
-                if era_hit { " [ERA]" } else { "" },
-            );
-        }
-    }
-
-    /// 判断已有 PTE 是否已满足本次用户访问所需权限。
-    /// 用于并发缺页竞态：另一个 hart 刚完成映射/COW 时，直接重试即可。
-    pub fn pte_satisfies(
-        &self,
-        vpn: VirtPageNum,
-        need_read: bool,
-        need_write: bool,
-        need_exec: bool,
-    ) -> bool {
-        self.translate(vpn).map_or(false, |pte| {
-            pte.is_valid()
-                && pte.user_accessible()
-                && (!need_read || pte.readable())
-                && (!need_write || pte.writable())
-                && (!need_exec || pte.executable())
-        })
-    }
-
-    /// 检查是否是超出文件大小导致的pagefault，如果是，返回后触发SIGBUS信号
-    pub fn check_mmap_page_fault(&self, bad_addr: usize) -> bool {
-        let vpn = VirtAddr::from(bad_addr).std_floor();
-        let areas = self.areas.read();
-        let Some((_, area_arc)) = areas.range(..=vpn).next_back() else {
-            return false;
-        };
-        let area = area_arc.read();
-        if !area.contains(vpn)
-            || area.map_type != MapType::File
-            || !area.is_shared
-            || area.backing_file.is_none()
-        {
-            return false;
-        }
-        !self
-            .page_table
-            .read()
-            .translate(vpn)
-            .is_some_and(|pte| pte.is_valid())
-    }
 }
 
 impl Drop for MemorySet {
@@ -3119,8 +2757,8 @@ impl Drop for MemorySet {
     }
 }
 /// map area structure, controls a contiguous piece of virtual memory
-pub struct MapArea {
-    pub vpn_range: VPNRange,
+pub(super) struct MapArea {
+    vpn_range: VPNRange,
     /// Resident user frames are independent from VMA metadata.  A normal
     /// lazy fault only changes this ownership table and its PTE, so it does
     /// not need an exclusive VMA metadata transaction.
@@ -3241,7 +2879,7 @@ impl MapArea {
                     if let Some((file, base_offset)) = &self.backing_file {
                         let file_page_offset =
                             *base_offset + (vpn.0 - self.vpn_range.get_start().0);
-                        let man = &crate::mm::mmap::SHARED_PAGE_CACHE_MANAGER;
+                        let man = &crate::fs::SHARED_PAGE_CACHE_MANAGER;
                         man.write_back_page_cache(file.ino(), file_page_offset);
                     }
                 }
@@ -3584,28 +3222,25 @@ impl MapArea {
 
     /// data: start-aligned but maybe with shorter length
     /// assume that all frames were cleared before
-    fn copy_data(&mut self, page_table: &mut PageTable, data: &[u8], start_va: usize) {
+    fn copy_data(&mut self, data: &[u8], start_va: usize) {
         assert_eq!(self.map_type, MapType::Framed);
         let mut data_offset: usize = 0;
         let mut current_vpn = self.vpn_range.get_start();
         let mut page_offset = start_va % PAGE_SIZE;
-        let len = data.len();
+        let frames = self.data_frames.get_mut();
 
-        while data_offset < len {
-            let src_len = (len - data_offset).min(PAGE_SIZE - page_offset);
-            let dst = &mut page_table
-                .translate(current_vpn)
-                .unwrap()
-                .ppn()
-                .get_bytes_array_with_size(self.page_size)[page_offset..page_offset + src_len];
-            dst.copy_from_slice(&data[data_offset..data_offset + src_len]);
+        while data_offset < data.len() {
+            let frame = frames.get(&current_vpn).expect("missing mapped frame");
+            let dst = &mut frame.get_bytes_array()[page_offset..];
+            let src_len = (data.len() - data_offset).min(dst.len());
+            dst[..src_len].copy_from_slice(&data[data_offset..data_offset + src_len]);
 
             data_offset += src_len;
             page_offset = 0;
             current_vpn.step_by(self.page_size.num_pages());
         }
     }
-    pub fn get_map_permission(&self) -> MapPermission {
+    pub(super) fn get_map_permission(&self) -> MapPermission {
         self.map_perm
     }
     fn initial_pte_permission(&self) -> MapPermission {
@@ -3615,7 +3250,7 @@ impl MapArea {
             self.map_perm
         }
     }
-    pub fn contains(&self, vpn: VirtPageNum) -> bool {
+    pub(super) fn contains(&self, vpn: VirtPageNum) -> bool {
         self.vpn_range.contains(vpn)
     }
     /// 将段内数据全部写回文件（如果是共享文件映射）
@@ -3625,7 +3260,7 @@ impl MapArea {
                 let ino = file.ino();
                 for vpn in self.vpn_range.clone() {
                     let file_page_offset = *offset + (vpn.0 - self.vpn_range.get_start().0);
-                    let man = &super::mmap::SHARED_PAGE_CACHE_MANAGER;
+                    let man = &crate::fs::SHARED_PAGE_CACHE_MANAGER;
                     man.write_back_page_cache(ino, file_page_offset);
                 }
             }
@@ -3664,7 +3299,7 @@ bitflags! {
 
 /// test map function in page table
 #[allow(unused)]
-pub fn remap_test() {
+pub(super) fn remap_test() {
     let kernel_space = &KERNEL_SPACE;
     // 高半地址相加会溢出 usize，用 start + (end - start) / 2 求中点
     let mid_text: VirtAddr = (stext as *const () as usize

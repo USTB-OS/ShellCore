@@ -75,7 +75,7 @@ impl MemFdInode {
                 panic!("MemFd: page index out of bounds during read");
             }
 
-            let page_bytes = phys_pages[page_idx].ppn.get_bytes_array_with_size(self.page_size);
+            let page_bytes = phys_pages[page_idx].get_bytes_array();
             let copy_len = core::cmp::min(remaining, ps - page_offset);
             buf[buf_offset..buf_offset + copy_len].copy_from_slice(
                 &page_bytes[page_offset..page_offset + copy_len]
@@ -104,7 +104,7 @@ impl MemFdInode {
             let page_idx = (offset + buf_offset) / ps;
             let page_offset = (offset + buf_offset) % ps;
 
-            let page_bytes = phys_pages[page_idx].ppn.get_bytes_array_with_size(self.page_size);
+            let page_bytes = phys_pages[page_idx].get_bytes_array();
             let copy_len = core::cmp::min(remaining, ps - page_offset);
             page_bytes[page_offset..page_offset + copy_len]
                 .copy_from_slice(&buf[buf_offset..buf_offset + copy_len]);

@@ -35,7 +35,7 @@ pub fn sys_sendto(
             return Errno::EFAULT.as_isize();
         };
         let mut current = 0;
-        for buffer in user_buf.buffers.iter() {
+        for buffer in user_buf.segments() {
             let copy_len = buffer.len();
             data[current..current + copy_len].copy_from_slice(buffer);
             current += copy_len;
@@ -87,7 +87,7 @@ pub fn sys_sendto(
         };
         let mut data = vec![0u8; len];
         let mut copied = 0;
-        for buffer in user_buf.buffers.iter() {
+        for buffer in user_buf.segments() {
             data[copied..copied + buffer.len()].copy_from_slice(buffer);
             copied += buffer.len();
         }

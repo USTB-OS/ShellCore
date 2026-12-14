@@ -14,7 +14,7 @@ use core::slice;
 ///
 /// - 而部分内核内存（例如栈上数组和部分堆内存）则通过 frame 取 None 来表示不需要固定所有权，
 /// 调用者需要自己保证 ptr 指向的内存不会在结构体的生命周期内被释放或被其他引用访问
-pub struct UserBufferSegment {
+pub(super) struct UserBufferSegment {
     ptr: *mut u8,
     len: usize,
     // 持有页帧直到此段释放。
@@ -87,13 +87,27 @@ impl DerefMut for UserBufferSegment {
 }
 
 /// An abstraction over a buffer passed between user and kernel space.
+#[derive(Default)]
 pub struct UserBuffer {
-    pub buffers: Vec<UserBufferSegment>,
+    pub(super) buffers: Vec<UserBufferSegment>,
 }
 
 impl UserBuffer {
-    pub fn new(buffers: Vec<UserBufferSegment>) -> Self {
+    pub(super) fn new(buffers: Vec<UserBufferSegment>) -> Self {
         Self { buffers }
+    }
+
+    /// 转移全部分段及其页帧引用，供分散 I/O 拼接多个已固定的范围。
+    pub fn append(&mut self, mut other: Self) {
+        self.buffers.append(&mut other.buffers);
+    }
+
+    pub fn segments(&self) -> impl Iterator<Item = &[u8]> {
+        self.buffers.iter().map(|segment| &segment[..])
+    }
+
+    pub fn segments_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut [u8]> {
+        self.buffers.iter_mut().map(|segment| &mut segment[..])
     }
 
     /// 从切片构建一个用户缓冲区

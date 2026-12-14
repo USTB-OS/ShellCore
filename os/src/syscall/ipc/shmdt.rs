@@ -26,7 +26,10 @@ pub fn sys_shmdt(shmaddr: usize) -> isize {
     // 释放锁后再 unmap（避免死锁）
     drop(ns_lckd);
 
-    match mmap::do_munmap(shmaddr, crate::PAGE_SIZE) {
+    let Some(mm) = crate::process::try_current_user_mm() else {
+        return EINVAL.as_isize();
+    };
+    match mm.munmap(shmaddr, crate::PAGE_SIZE) {
         Ok(()) => 0,
         Err(_) => EINVAL.as_isize(),
     }

@@ -13,7 +13,7 @@ use crate::ext4fs::BlockDevice;
 use crate::ext4fs::ext4::Ext4FS;
 use crate::mm::UserBuffer;
 use crate::fs::get_next_ino;
-use crate::process::id::RecycleAllocator;
+use crate::id_allocator::RecycleAllocator;
 use crate::syscall::errno::Errno;
 
 use lazy_static::lazy_static;

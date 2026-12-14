@@ -62,7 +62,9 @@ pub fn sys_mmap(start: usize, len: usize, port: i32, flags: i32, fd: i32, off: u
     };
 
     // 地址合法性检查
-    if start + len >= USER_APP_MAX_SIZE || start % PAGE_SIZE != 0 {
+    if start.checked_add(len).map_or(true, |end| end >= USER_APP_MAX_SIZE)
+        || start % PAGE_SIZE != 0
+    {
         return Errno::EINVAL.as_isize();
     }
 
@@ -86,8 +88,10 @@ pub fn sys_mmap(start: usize, len: usize, port: i32, flags: i32, fd: i32, off: u
         }
     }
 
-    //将 file_inner 和 off 逐层转发给 do_mmap
-    let ret = match mmap::do_mmap(start, len, mmap_prot, mmap_flags, file_inner.clone(), off) {
+    let Some(mm) = crate::process::try_current_user_mm() else {
+        return EINVAL.as_isize();
+    };
+    let ret = match mm.mmap(start, len, mmap_prot, mmap_flags, file_inner, off) {
         Ok(addr) => addr,
         Err(errno) => return errno,
     };

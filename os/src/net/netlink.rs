@@ -140,7 +140,7 @@ impl File for StandardNetlinkSocket {
         let total_len = buf.len();
         let mut data = vec![0u8; total_len];
         let mut current = 0;
-        for buffer in buf.buffers.iter() {
+        for buffer in buf.segments() {
             let copy_len = buffer.len();
             data[current..current + copy_len].copy_from_slice(buffer);
             current += copy_len;
@@ -369,7 +369,7 @@ impl File for StandardNetlinkSocket {
         }
 
         let mut current = 0;
-        for buffer in buf.buffers.iter_mut() {
+        for buffer in buf.segments_mut() {
             let copy_len = buffer.len().min(flat_data.len() - current);
             if copy_len == 0 {
                 break;

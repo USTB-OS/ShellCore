@@ -112,11 +112,7 @@ impl TaskStruct {
 		inner.state = TaskStatus::Zombie;
 		inner.pending = Sigpending::new();
 		#[cfg(target_arch = "riscv64")]
-		if let Some(mm) = inner.mm.as_ref() {
-			mm.flush_tlb_targets();
-		}
-		#[cfg(target_arch = "riscv64")]
-		crate::mm::switch_mm(crate::mm::kernel_token());
+		crate::mm::replace_current_mm(inner.mm.as_deref(), None);
 		inner.mm.take();
 		let vfork_completion = inner.vfork_completion.take();
 		let files = core::mem::replace(

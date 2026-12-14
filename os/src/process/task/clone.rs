@@ -92,7 +92,6 @@ impl TaskStruct {
 		} else {
 			// 无 CLONE_VM：写时复制（COW），创建独立的地址空间副本
 			let child_memory = MemorySet::from_existed_user(&parent_mm);
-			parent_mm.flush_tlb_targets();
 			Arc::new(child_memory)
 		};
 
@@ -345,10 +344,7 @@ impl TaskStruct {
 				let child_inner = child.inner_exclusive_access();
 				child_inner.mm.as_ref().unwrap().clone()
 			};
-			if !child_mm.ensure_writable_user_range(
-				ctid,
-				core::mem::size_of::<u32>(),
-			) || crate::mm::write_user(&child_mm, ctid as *mut u32, child_tid).is_err()
+			if crate::mm::write_user(&child_mm, ctid as *mut u32, child_tid).is_err()
 			{
 				return Errno::EFAULT.as_isize();
 			}

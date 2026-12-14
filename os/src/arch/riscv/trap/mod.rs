@@ -13,7 +13,7 @@
 //! to [`syscall()`].
 mod context;
 use crate::arch::config::{TRAMPOLINE, TRAP_CONTEXT_BASE};
-use crate::mm::VirtAddr;
+use crate::mm::{FaultAccess, FaultResult};
 use crate::net::net_poll;
 use crate::syscall::syscall;
 use crate::task::{
@@ -153,7 +153,6 @@ pub fn trap_handler() -> ! {
             }*/
             // crate::timer::check_timers();
             // net_poll();
-            // crate::mm::mmap::tick_sync();
             suspend_current_and_run_next();
         }
         Trap::Interrupt(Interrupt::SupervisorSoft) => {
@@ -179,105 +178,32 @@ pub fn trap_handler() -> ! {
                     current_add_signal(SignalFlags::SIGSEGV);
                     break 'fault;
                 };
-                let files = task.inner_exclusive_access().files.clone();
-                // Fault resolution no longer uses SP; retain it only for a
-                // useful diagnostic if this address is ultimately invalid.
-                let sp = current_trap_cx().x[2];
-                let vpn = VirtAddr::from(stval).std_floor();
-                if scause.cause() == Trap::Exception(Exception::StorePageFault)
-                    && mm.set_pte_dirty(vpn)
-                {
-                    break 'fault;
-                } else if mm.handle_cow_fault(stval) {
-                    info!("[WATCHDOG][COW] : {:#x}, PC: {:#x}", stval, sepc);
-                    break 'fault;
-                } else if mm.handle_page_fault(stval) {
-                    info!("[WATCHDOG] : {:#x}, PC: {:#x}", stval, sepc);
-                    break 'fault;
-                } else if mm.check_mmap_page_fault(stval){
-                    error!("[WATCHDOG][BUS] : {:#x}, PC: {:#x}", stval, sepc);
-                    error!(
-                        "[kernel] user_fault: pid={}, cause={:?}, pc={:#x}, badaddr={:#x}",
-                        task.getpid(),
-                        scause.cause(),
-                        current_trap_cx().get_rt(),
-                        stval
-                    );
-                    error!("[kernel] Trap! Source: User");
-                    error!(
-                        "[kernel] Scause: {:?} (Code: {})",
-                        scause.cause(),
-                        scause.bits()
-                    );
-                    error!("[kernel] Stval:  {:#x} (Bad Address)", stval);
-                    error!("[kernel] trap_handler: {:?} in PID {}, bad addr = {:#x}, bad instruction = {:#x}",
-                    scause.cause(),
-                    task.getpid(),
-                    stval,
-                    current_trap_cx().get_rt(),
-                );
-                    // 触发了文件映射区域的page fault，说明是超出文件大小访问了，发送SIGBUS信号
-                    current_add_signal(SignalFlags::SIGBUS);
-                    break 'fault;
-                } else {
-                    // 处理并发缺页
-                    //
-                    // 另一个线程可能刚刚处理了缺页，但此线程已经触发了缺页异常：
-                    // 检查页表，如果页存在且已经满足了访问权限要求，直接返回。
-                    let bad_vpn = VirtAddr::from(stval).std_floor();
-                    let retry = match scause.cause() {
-                        Trap::Exception(Exception::InstructionPageFault) => {
-                            mm.pte_satisfies(bad_vpn, false, false, true)
-                        }
-                        Trap::Exception(Exception::LoadPageFault) => {
-                            mm.pte_satisfies(bad_vpn, true, false, false)
-                        }
-                        Trap::Exception(Exception::StorePageFault) => {
-                            mm.pte_satisfies(bad_vpn, false, true, false)
-                        }
-                        _ => false,
-                    };
-                    if retry {
-                        // The PTE may have been installed by another hart, or
-                        // mprotect may have relaxed its permissions without a
-                        // remote shootdown. Drop this hart's stale negative or
-                        // permission entry before retrying the faulting access.
-                        mm.flush_tlb_local();
-                        if scause.cause()
-                            == Trap::Exception(Exception::InstructionPageFault)
-                        {
-                            unsafe { asm!("fence.i") };
-                        }
+                let access = match scause.cause() {
+                    Trap::Exception(Exception::InstructionPageFault) => FaultAccess::Execute,
+                    Trap::Exception(Exception::LoadPageFault) => FaultAccess::Read,
+                    Trap::Exception(Exception::StorePageFault) => FaultAccess::Write,
+                    _ => unreachable!(),
+                };
+                match mm.resolve_user_fault(stval, access) {
+                    FaultResult::Resolved => break 'fault,
+                    FaultResult::BusError => {
+                        error!(
+                            "[kernel] mapping fault pid={} pc={:#x} badaddr={:#x}",
+                            task.getpid(), sepc, stval
+                        );
+                        current_add_signal(SignalFlags::SIGBUS);
                         break 'fault;
                     }
+                    FaultResult::Unhandled => {}
+                }
 
-                    // 【新增】检查 userfaultfd 注册范围
+                // 普通缺页未解决时，再检查 userfaultfd 注册范围。
+                let sp = current_trap_cx().x[2];
+                let files = task.inner_exclusive_access().files.clone();
                 let files_guard = files.exclusive_access();
                 let fd_table = &files_guard.fds;
                 let mut uffd_handled = false;
 
-                // 调试：打印 fd_table 中每个条目的文件类型
-                /*info!("=== fd_table dump for PID {} ===", process.pid.0);
-                for (idx, fd_entry) in fd_table.iter().enumerate() {
-                    match &fd_entry.file {
-                        Some(file) => {
-                            let type_name = if file.as_any().downcast_ref::<crate::fs::UserPageFaultInfo>().is_some() {
-                                "UserPageFaultInfo"
-                            } else if file.as_any().downcast_ref::<crate::fs::Stdin>().is_some() {
-                                "Stdin"
-                            } else if file.as_any().downcast_ref::<crate::fs::Stdout>().is_some() {
-                                "Stdout"
-                            } else if file.as_any().downcast_ref::<crate::fs::Stderr>().is_some() {
-                                "Stderr"
-                            } else {
-                                "Other"
-                            };
-                            info!("  fd[{}] = Some({})", idx, type_name);
-                        }
-                        None => info!("  fd[{}] = None", idx),
-                    }
-                }
-                info!("=== end fd_table dump ===");*/
                 for fd_entry in fd_table.iter() {
                     if let Some(file) = &fd_entry.file {
                         if let Some(uffd) =
@@ -340,7 +266,6 @@ pub fn trap_handler() -> ! {
                     );
                     drop(files_guard);
                     current_add_signal(SignalFlags::SIGSEGV);
-                }
                 }
             }
         }

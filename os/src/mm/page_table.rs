@@ -331,13 +331,6 @@ impl PageTable {
     pub(super) fn translate_and_get_size(&self, vpn: VirtPageNum) -> Option<(PageTableEntry, PageSize)> {
         self.find_pte(vpn)
     }
-    pub(super) fn translate_create(
-        &mut self,
-        vpn: VirtPageNum,
-        page_size: PageSize,
-    ) -> Option<PageTableEntry> {
-        self.find_pte_create(vpn, page_size).map(|pte| *pte)
-    }
     pub(super) fn set_flags(&mut self, vpn: VirtPageNum, flags: PTEFlags, page_size: PageSize) {
         let ppn = self.translate(vpn).unwrap().ppn();
         self.set_entry(vpn, ppn, flags);

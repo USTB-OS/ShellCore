@@ -20,15 +20,15 @@ const MIN_FRAME_POOL_SIZE: usize = 32 << 20;
 
 /// 主核初始化后确定的全局物理内存布局，所有区间均为左闭右开。
 #[derive(Clone, Copy, Debug)]
-pub struct BootMemory {
+pub(super) struct BootMemory {
     /// 包含内核镜像的设备树主内存区起点。
-    pub memory_start: usize,
+    pub(super) memory_start: usize,
     /// 包含内核镜像的设备树主内存区终点。
-    pub memory_end: usize,
+    pub(super) memory_end: usize,
     /// 为设备连续 DMA 分配预留的区间起点。
-    pub dma_start: usize,
+    pub(super) dma_start: usize,
     /// 为设备连续 DMA 分配预留的区间终点。
-    pub dma_end: usize,
+    pub(super) dma_end: usize,
     /// 内核全局堆占用的物理区间起点。
     pub(super) heap_start: usize,
     /// 内核全局堆占用的物理区间终点。
@@ -267,14 +267,8 @@ pub(super) fn init(boot_info: usize) {
 }
 
 /// 获取已经初始化的启动内存布局。
-pub fn boot_memory() -> &'static BootMemory {
+pub(super) fn boot_memory() -> &'static BootMemory {
     BOOT_MEMORY
         .get()
         .expect("boot memory layout used before initialization")
-}
-
-/// 返回包含内核镜像的主物理内存区大小，供 `/proc/meminfo` 等接口使用。
-pub fn memory_size() -> usize {
-    let memory = boot_memory();
-    memory.memory_end - memory.memory_start
 }

@@ -193,18 +193,6 @@ fn pin_user_range_once(
     PinResult::Pinned(result)
 }
 
-fn handle_fault_in_range(mm: &MemorySet, start: usize, len: usize, write: bool) -> bool {
-    // A generic kernel copy can target a remote mm and can be called while
-    // the current task's inner lock is held.  Fault-in is VMA-based and does
-    // not need an architectural stack pointer because stacks are fixed sparse
-    // VMAs rather than grow-down mappings.
-    if write {
-        mm.ensure_writable_user_range(start, len)
-    } else {
-        mm.ensure_readable_user_range(start, len)
-    }
-}
-
 /// VMA 或页表并发变化时重试。缺页和写时复制需要先补页，再重新验证权限。
 fn pin_with_retry<T>(
     mm: &MemorySet,
@@ -221,7 +209,7 @@ fn pin_with_retry<T>(
             PinResult::NeedsFault => {
                 faults += 1;
                 if faults > MAX_TRANSIENT_USER_PIN_RETRIES
-                    || !handle_fault_in_range(mm, start, len, write)
+                    || !mm.fault_in_user_range(start, len, write)
                 {
                     return None;
                 }

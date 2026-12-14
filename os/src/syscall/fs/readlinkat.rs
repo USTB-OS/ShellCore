@@ -73,7 +73,7 @@ pub fn sys_readlinkat(_dirfd: isize, _path: *const u8, _buf: *mut u8, _len: usiz
         return EFAULT.as_isize();
     };
     let mut copied = 0usize;
-    for seg in user_buf.buffers.iter_mut() {
+    for seg in user_buf.segments_mut() {
         if copied >= copy_len {
             break;
         }

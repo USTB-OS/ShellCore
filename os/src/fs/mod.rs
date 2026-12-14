@@ -12,6 +12,7 @@ mod userpagefault;
 mod ino;
 
 pub mod memfd;
+pub use crate::drivers::block::cache::{sync_shared_page_cache, PageCache, SHARED_PAGE_CACHE_MANAGER};
 use alloc::vec::{self, Vec};
 pub use memfd::*;
 pub mod tmpfs;
@@ -157,14 +158,14 @@ pub trait File: Send + Sync {
         false // 默认不支持
     }
     // 这里是默认实现，需要为不同文件重写
-    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         error!("File type does not support shared pages: page_offset={}", page_offset);
         None
     }
     /// Look up a file page without allocating a block for a sparse hole.
     /// This is used by executable MAP_PRIVATE mappings; ordinary MAP_SHARED
     /// writes continue to use `get_shared_page`, which may allocate on write.
-    fn get_file_page(&self, _page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_file_page(&self, _page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         None
     }
     /// ioctl 设备控制，默认返回 ENOTTY（不支持的 ioctl 请求）
@@ -453,13 +454,13 @@ pub trait VfsInode: Send + Sync {
             f_namelen: 255, f_frsize: 0, f_flags: 0, f_spare: [0; 4],
         }
     }
-    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         error!("VFS inode ({}) does not provide a physical block for page {}", self.type_name(), page_offset);
         None
     }
     /// Read-only page-cache lookup.  Unlike `get_shared_page`, this must not
     /// allocate a physical file block when the requested page is a hole.
-    fn get_file_page(&self, _page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_file_page(&self, _page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         None
     }
     /// 返回该 inode 的唯一标识号（跨所有文件系统唯一）

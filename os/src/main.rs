@@ -43,6 +43,7 @@ pub mod lang_items;
 pub mod logging;
 //#[cfg(target_arch = "riscv64")]
 pub mod auth;
+mod id_allocator;
 pub mod ipc;
 pub mod mm;
 pub mod net;
@@ -137,7 +138,6 @@ pub fn rust_main() -> ! {
     logging::init();
     info!("[kernel] Hello, world!");
     mm::init();
-    // mm::remap_test(); // 内核态取消了页表映射，因此跳过测试
     arch::trap::init();
     info!("drivers::search_pci"); drivers::search_pci(); info!("done drivers");
     fs::mount_procfs();
@@ -155,8 +155,6 @@ fn main_init(hart_id: usize, boot_info: usize) {
     println!("[kernel] main_init hart_id={}", hart_id);
 
     mm::init(boot_info);
-    #[cfg(target_arch = "riscv64")]
-    mm::remap_test();
     arch::trap::init();
     #[cfg(target_arch = "loongarch64")]
     {
@@ -204,8 +202,6 @@ fn main_init(hart_id: usize) -> ! {
     println!("[init] memory");
     mm::init();
 
-    #[cfg(target_arch = "riscv64")]
-    mm::remap_test();
 
     println!("[init] traps");
     arch::trap::init();

@@ -102,7 +102,7 @@ pub fn sys_getdents(fd: usize, dirp: *mut u8, count: usize) -> isize {
                     return EIO.as_isize();
                 }
                 let mut copied = 0usize;
-                for seg in bufs.buffers.iter_mut() {
+                for seg in bufs.segments_mut() {
                     if copied == n {
                         break;
                     }

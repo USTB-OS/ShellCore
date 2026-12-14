@@ -1,17 +1,9 @@
-//! mmap syscall
-//! 还包含页缓存管理器
+//! 内存映射的权限与标志，操作由调用方持有的 MemorySet 执行。
 
 #![deny(warnings)]
 #![allow(missing_docs)]
 
 use bitflags::*;
-use crate::process::scheduler::processor::*;
-use alloc::sync::Arc;
-use crate::fs::File;
-
-pub use crate::drivers::block::cache::{
-    sync_shared_page_cache, PageCache, SHARED_PAGE_CACHE_MANAGER,
-};
 
 // mmap 权限标志
 bitflags! {
@@ -50,64 +42,3 @@ bitflags! {
 /// 语义为带校验的 MAP_SHARED：设置后内核会验证所有 flag 位是否已知，
 /// 存在未知位导致返回 EOPNOTSUPP。
 pub const MAP_SHARED_VALIDATE: i32 = 0x03;
-
-/// 修改断点
-pub fn do_brk(addr: usize) -> Result<usize, i32> {
-    let task = current_processor().current().unwrap();
-    let mm = task
-        .inner_exclusive_access()
-        .mm
-        .as_ref()
-        .cloned()
-        .ok_or(crate::syscall::errno::Errno::EINVAL.as_isize() as i32)?;
-    let result = mm.change_program_brk(addr);
-    result
-}
-
-/// 内存映射逻辑
-/// 要求调用者已经完成了参数检查
-pub fn do_mmap(
-    addr: usize, 
-    length: usize, 
-    prot: MMapProt, 
-    flags: MMapFlags,
-    file_inner: Option<Arc<dyn File + Send + Sync>>,
-    offset: usize,                     
-) -> Result<usize, isize> {
-    let task = current_processor().current().unwrap();
-    let mm = task
-        .inner_exclusive_access()
-        .mm
-        .as_ref()
-        .cloned()
-        .ok_or(crate::syscall::errno::Errno::EINVAL.as_isize())?;
-    let result = mm.mmap(addr, length, prot, flags, file_inner, offset);
-    result
-}
-
-/// 要求调用者已经完成了参数检查
-pub fn do_munmap(addr: usize, length: usize) -> Result<(), isize> {
-    let task = current_processor().current().unwrap();
-    let mm = task
-        .inner_exclusive_access()
-        .mm
-        .as_ref()
-        .cloned()
-        .ok_or(crate::syscall::errno::Errno::EINVAL.as_isize())?;
-    let result = mm.munmap(addr, length);
-    result
-}
-
-// 保留 MADV_DONTNEED 的实现，当前系统调用尚未启用此分支。
-#[allow(dead_code)]
-fn do_madvise_dontneed(addr: usize, length: usize) -> Result<(), isize> {
-    let task = current_processor().current().unwrap();
-    let mm = task
-        .inner_exclusive_access()
-        .mm
-        .as_ref()
-        .cloned()
-        .ok_or(crate::syscall::errno::Errno::EINVAL.as_isize())?;
-    let result = mm.madvise_dontneed(addr, length);
-    result
-}

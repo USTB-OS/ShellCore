@@ -6,7 +6,7 @@ use crate::arch::trap::{trap_handler, TrapContext};
 #[cfg(target_arch = "riscv64")]
 use crate::drivers::net::EthernetDevice;
 use crate::fs::{open_file, File, OpenFlags};
-use crate::mm::{pin_user_writable, write_user, MemorySet, KERNEL_SPACE};
+use crate::mm::{kernel_token, pin_user_writable, write_user, MemorySet};
 use crate::process::registry::{tid2task, TID2TCB};
 use crate::process::scheduler::runqueue::wake_up_task;
 use crate::process::signal::{inner_has_pending_sigkill, SigHand, Signal, SignalFlags, Sigpending};
@@ -327,14 +327,6 @@ impl TaskStruct {
         const AT_HWCAP: usize = 16;
         const AT_RANDOM: usize = 25;
 
-        fn prepare_stack_pages(memory_set: &mut MemorySet, start: usize, end: usize) {
-            let mut page = start / PAGE_SIZE * PAGE_SIZE;
-            while page < end {
-                memory_set.handle_page_fault(page);
-                page += PAGE_SIZE;
-            }
-        }
-
         // 尝试获取 exec/clone 互斥锁，期间会检查 SIGKILL
         // guard 会在函数返回时自动释放
         let exec_guard: ExecUpdateGuard = match caller_task.wait_exec_update_lock() {
@@ -349,7 +341,7 @@ impl TaskStruct {
             .get_pwd();
         let mut has_interp = false;
         let Some((
-            mut memory_set,
+            memory_set,
             _heap_bottom,
             mut user_sp,
             final_entry_point,
@@ -382,21 +374,17 @@ impl TaskStruct {
         };
 
         fn push_strings(
-            mm: &mut MemorySet,
+            mm: &MemorySet,
             sp: &mut usize,
             strings: &[String],
         ) -> Result<Vec<usize>, isize> {
-            let size = strings.iter().map(|s| s.len() + 1).sum::<usize>();
-            if size != 0 {
-                prepare_stack_pages(mm, *sp - size, *sp);
-            }
             let mut ptrs = Vec::with_capacity(strings.len());
             for s in strings {
                 *sp -= s.len() + 1;
                 let mut dst = pin_user_writable(mm, *sp as *mut u8, s.len() + 1)
                     .map_err(|e| e.as_isize())?;
                 dst.write(s.as_bytes());
-                let nul = dst.buffers.last_mut().and_then(|segment| segment.last_mut())
+                let nul = dst.segments_mut().next_back().and_then(|segment| segment.last_mut())
                     .ok_or(Errno::EFAULT.as_isize())?;
                 *nul = 0;
                 ptrs.push(*sp);
@@ -404,11 +392,10 @@ impl TaskStruct {
             Ok(ptrs)
         }
 
-        let argv_ptrs = push_strings(&mut memory_set, &mut user_sp, &args)?;
-        let envp_ptrs = push_strings(&mut memory_set, &mut user_sp, &envs)?;
+        let argv_ptrs = push_strings(&memory_set, &mut user_sp, &args)?;
+        let envp_ptrs = push_strings(&memory_set, &mut user_sp, &envs)?;
 
         user_sp -= 16;
-        prepare_stack_pages(&mut memory_set, user_sp, user_sp + 16);
         let random_at = user_sp;
         write_user(&memory_set, random_at as *mut [u8; 16], [0x23; 16])
             .map_err(|e| e.as_isize())?;
@@ -434,7 +421,6 @@ impl TaskStruct {
         let metadata_size =
             (auxv.len() * 2 + envp_ptrs.len() + 1 + argv_ptrs.len() + 1 + 1) * word_size;
         user_sp -= (user_sp - metadata_size) % 16;
-        prepare_stack_pages(&mut memory_set, user_sp - metadata_size, user_sp);
 
         for (id, value) in auxv.iter().rev() {
             user_sp -= word_size;
@@ -463,7 +449,7 @@ impl TaskStruct {
         let mut trap_cx = TrapContext::app_init_context(
             final_entry_point,
             user_sp,
-            KERNEL_SPACE.token(),
+            kernel_token(),
             kernel_stack_top,
             trap_handler as *const () as usize,
         );
@@ -513,11 +499,7 @@ impl TaskStruct {
                 return Err(Errno::EINTR.as_isize());
             }
             #[cfg(target_arch = "riscv64")]
-            if let Some(old_mm) = inner.mm.as_ref() {
-                old_mm.flush_tlb_targets();
-            }
-            #[cfg(target_arch = "riscv64")]
-            crate::mm::switch_mm(memory_set.token());
+            crate::mm::replace_current_mm(inner.mm.as_deref(), Some(&memory_set));
             let old_signal = inner.signal.clone();
             inner.thread.trap_ctx = trap_cx_addr;
             inner.mm = Some(Arc::new(memory_set));

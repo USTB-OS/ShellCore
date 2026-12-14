@@ -1,5 +1,4 @@
 use super::*;
-use crate::mm::mmap;
 
 /// madvise - 给内核关于内存使用的建议
 ///
@@ -30,12 +29,6 @@ pub fn sys_madvise(addr: usize, len: usize, advice: i32) -> isize {
         MADV_DONTNEED => {
             // 内存够大，直接不释放
             ENOSYS.as_isize()
-            /*
-            match mmap::do_madvise_dontneed(addr, len) {
-                Ok(()) => 0,
-                Err(errno) => errno,
-            }
-             */
         }
         MADV_NORMAL | MADV_RANDOM | MADV_SEQUENTIAL | MADV_WILLNEED | MADV_FREE => {
             // 使用建议（优化用），伪实现

@@ -12,24 +12,38 @@ pub type FrameTracker = Arc<Frame>;
 /// 引用计数挪至外层 Arc 包装
 pub struct Frame {
     /// physical page number
-    pub ppn: PhysPageNum,
+    pub(super) ppn: PhysPageNum,
     /// 页大小
     pub(super) page_size: PageSize,
 }
 
 impl Frame {
-    /// Create a new FrameTracker
-    /// 需要保证只在 frame_alloc() 中调用
+    /// 仅由 frame_alloc 构造，所有页帧在交给调用方前清零。
     fn new(ppn: PhysPageNum, page_size: PageSize) -> Self {
-        // page cleaning
-        let bytes_array = ppn.get_bytes_array_with_size(page_size);
-        for i in bytes_array {
-            *i = 0;
-        }
-        Self { ppn, page_size: page_size }
+        let frame = Self { ppn, page_size };
+        frame.get_bytes_array().fill(0);
+        frame
     }
-    pub fn get_bytes_array(&self) -> &'static mut [u8] {
-        self.ppn.get_bytes_array_with_size(self.page_size)
+
+    /// 访问分配时确定的整页数据。调用方须在借用期间独占这段内存，
+    /// 共享 FrameTracker 的调用方仍需通过各自的锁协调访问。
+    pub fn get_bytes_array(&self) -> &mut [u8] {
+        let pa = PhysAddr::from(self.ppn);
+        assert!(pa.actual_aligned(self.page_size));
+        // 页帧在借用期间不会归还分配器，缓存窗口覆盖整段连续内存。
+        unsafe {
+            core::slice::from_raw_parts_mut(pa.get_cached_addr() as *mut u8, self.page_size.size())
+        }
+    }
+
+    /// 写时复制的源帧可能仍被其他进程读取，不能为它创建独占切片。
+    pub(super) fn copy_for_cow(&self) -> Option<FrameTracker> {
+        let frame = frame_alloc(self.page_size)?;
+        let dst = frame.get_bytes_array();
+        let src = PhysAddr::from(self.ppn).get_cached_addr() as *const u8;
+        // 源帧在复制期间由调用方持有，新分配的目标帧等长且与源帧不重叠。
+        unsafe { core::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
+        Some(frame)
     }
 }
 
@@ -105,7 +119,7 @@ impl StackFrameAllocator {
         self.recycled_giga.len()*PageSize::Page1G.num_pages()
     }
 }
-pub fn get_free_frames() -> usize {
+pub(super) fn get_free_frames() -> usize {
     FRAME_ALLOCATOR.exclusive_access().free_frames()
 }
 impl FrameAllocator for StackFrameAllocator {

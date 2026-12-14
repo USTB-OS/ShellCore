@@ -22,40 +22,16 @@ pub fn sys_mincore(addr: usize, len: usize, vec: *mut u8) -> isize {
         };
     }
 
-    let page_count = len.saturating_add(PAGE_SIZE - 1) / PAGE_SIZE;
-    let task = current_task().unwrap();
-    let mm = {
-        let inner = task.inner_exclusive_access();
-        let Some(mm) = inner.mm.as_ref() else {
-            return ENOMEM.as_isize();
-        };
-        mm.clone()
+    let Some(mm) = crate::process::try_current_user_mm() else {
+        return ENOMEM.as_isize();
     };
-    let residency = {
-        let mut result = alloc::vec::Vec::with_capacity(page_count);
-        for index in 0..page_count {
-            let page_addr = addr + index * PAGE_SIZE;
-            let vpn = crate::mm::VirtAddr::from(page_addr).std_floor();
-            let in_area = {
-                let areas = mm.areas.read();
-                areas.values().any(|a| a.read().contains(vpn))
-            };
-            if !in_area {
-                return ENOMEM.as_isize();
-            }
-            let resident = mm
-                .translate(vpn)
-                .map(|pte| pte.is_valid())
-                .unwrap_or(false);
-            result.push(resident as u8);
-        }
-        result
+    let residency = match mm.page_residency(addr, len) {
+        Ok(bits) => bits,
+        Err(errno) => return errno.as_isize(),
     };
-
-    for (index, resident) in residency.into_iter().enumerate() {
-        if crate::mm::write_user(&mm, unsafe { vec.add(index) }, resident).is_err() {
-            return EFAULT.as_isize();
-        }
-    }
+    let Ok(mut output) = crate::mm::pin_user_writable(&mm, vec, residency.len()) else {
+        return EFAULT.as_isize();
+    };
+    output.write(&residency);
     0
 }

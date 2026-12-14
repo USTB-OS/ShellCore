@@ -263,10 +263,7 @@ impl PipeRingBuffer {
     fn get_byte_mut(&mut self, index: usize) -> &mut u8 {
         let frame_idx = index / PIPE_BUF_PAGE_SIZE;
         let offset = index % PIPE_BUF_PAGE_SIZE;
-        let ppn = self.frames[frame_idx].ppn;
-        
-        // 获取该物理页的全体字节数组，然后取对应偏移的字节
-        &mut ppn.get_bytes_array()[offset]
+        &mut self.frames[frame_idx].get_bytes_array()[offset]
     }
     pub fn read_byte(&mut self) -> u8 {
         self.status = RingBufferStatus::Normal;

@@ -2,7 +2,7 @@
 
 use super::IpcPerm;
 use crate::{
-    process::RecycleAllocator,
+    id_allocator::RecycleAllocator,
     syscall::errno::Errno::*,
 };
 

@@ -4,9 +4,8 @@
 //! is determined according to the PID.
 
 use crate::arch::config::*;
-use crate::mm::{MapPermission, VirtAddr, KERNEL_SPACE, PageSize};
-#[cfg(target_arch = "riscv64")]
-use crate::mm::flush_kernel_tlb_targets;
+use crate::id_allocator::RecycleAllocator;
+use crate::mm::{map_kernel_stack, unmap_kernel_stack};
 use crate::sync::MPSafeCell;
 use alloc::vec::Vec;
 use lazy_static::*;
@@ -20,45 +19,6 @@ use core::arch::asm;
 /// cover the peak concurrency of the pthread create/join benchmark while
 /// keeping the retained memory bounded.
 const KSTACK_CACHE_LIMIT: usize = 64;
-
-pub struct RecycleAllocator {
-    current: usize,
-    recycled: Vec<usize>,
-}
-
-impl RecycleAllocator {
-    pub fn new() -> Self {
-        RecycleAllocator {
-            current: 0,
-            recycled: Vec::new(),
-        }
-    }
-    pub fn new_with_start(start: usize) -> Self {
-        RecycleAllocator {
-            current: start,
-            recycled: Vec::new(),
-        }
-    }
-    pub fn alloc(&mut self) -> usize {
-        if let Some(id) = self.recycled.pop() {
-            id
-        } else {
-            //println!("RecycleAllocator: alloc new id {}", self.current);
-            self.current += 1;
-            self.current - 1
-        }
-    }
-    pub fn dealloc(&mut self, id: usize) {
-        assert!(id < self.current);
-        assert!(
-            !self.recycled.iter().any(|i| *i == id),
-            "id {} has been deallocated!",
-            id
-        );
-        //println!("RecycleAllocator: dealloc id {}", id);
-        self.recycled.push(id);
-    }
-}
 
 lazy_static! {
     static ref PID_ALLOCATOR: MPSafeCell<RecycleAllocator> =
@@ -154,15 +114,7 @@ pub fn kstack_alloc() -> KernelStack {
     let kstack_id = KSTACK_ALLOCATOR.exclusive_access().alloc();
     let (kstack_bottom, kstack_top) = kernel_stack_position(kstack_id);
     warn!("kstack_alloc: allocated kernel stack {} with bottom {:#x} and top {:#x}", kstack_id, kstack_bottom, kstack_top);
-    KERNEL_SPACE.insert_framed_area(
-        kstack_bottom.into(),
-        kstack_top.into(),
-        MapPermission::R | MapPermission::W,
-        PageSize::Page4K, // 内核栈用标准页
-    );
-    #[cfg(target_arch = "riscv64")]
-    // rv 下内核栈在页表建立映射到新分配的物理页帧，应该刷新 TLB
-    flush_kernel_tlb_targets();
+    map_kernel_stack(kstack_bottom, kstack_top);
     KernelStack(kstack_id)
 }
 
@@ -176,12 +128,7 @@ impl Drop for KernelStack {
         drop(cache);
 
         let (kernel_stack_bottom, _) = kernel_stack_position(self.0);
-        let kernel_stack_bottom_va: VirtAddr = kernel_stack_bottom.into();
-        let frames =
-            KERNEL_SPACE.remove_area_with_start_vpn(kernel_stack_bottom_va.into());
-        #[cfg(target_arch = "riscv64")]
-        flush_kernel_tlb_targets();
-        drop(frames);
+        unmap_kernel_stack(kernel_stack_bottom);
         KSTACK_ALLOCATOR.exclusive_access().dealloc(self.0);
     }
 }

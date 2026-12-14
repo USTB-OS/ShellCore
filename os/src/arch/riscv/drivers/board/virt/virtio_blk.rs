@@ -1,7 +1,7 @@
 use core::ptr::NonNull;
 
 use crate::{MMIO_SLOT_SIZE, UNCACHED_KERNEL_BASE};
-use crate::mm::{KERNEL_SPACE, PhysAddr, VirtAddr};
+use crate::mm::{kernel_buffer_phys, PhysAddr};
 use crate::drivers::dma::DMA_MEMORY;
 use crate::sync::MPSafeCell;
 use virtio_drivers::{Hal, transport::mmio::{MmioTransport, VirtIOHeader}, BufferDirection, PhysAddr as VirtioPhysAddr};
@@ -86,22 +86,7 @@ unsafe impl Hal for VirtioHal {
 
     unsafe fn share(buffer: NonNull<[u8]>, _direction: BufferDirection) -> VirtioPhysAddr {
         let vaddr = buffer.as_ptr() as *mut u8 as usize;
-        // 直接映射区间的上界来自 DTB；不能再假设 QEMU 固定提供 16 GiB。
-        let memory = crate::mm::boot_memory();
-
-        if vaddr >= (memory.memory_start | UNCACHED_KERNEL_BASE)
-            && vaddr
-                .checked_add(buffer.len())
-                .is_some_and(|end| end <= (memory.memory_end | UNCACHED_KERNEL_BASE))
-        {
-            // VirtIO queue addresses are physical.  The buffer is directly
-            // mapped in the high-half kernel window, so do not give the device
-            // its CPU virtual address.
-            return (vaddr & !UNCACHED_KERNEL_BASE) as VirtioPhysAddr;
-        }
-        
-        KERNEL_SPACE
-            .translate_va(VirtAddr::from(vaddr))
+        kernel_buffer_phys(vaddr, buffer.len())
             .expect("virtio buffer is not mapped")
             .0 as VirtioPhysAddr
     }

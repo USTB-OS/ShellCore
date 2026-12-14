@@ -115,6 +115,59 @@ fn user_access_regression() -> i32 {
     0
 }
 
+fn mapping_query_regression() -> i32 {
+    const SYS_BRK: usize = 214;
+    const SYS_MINCORE: usize = 232;
+    const ENOMEM: isize = -12;
+    const EFAULT: isize = -14;
+    let old = syscall(SYS_BRK, [0; 3]);
+    if old <= 0
+        || syscall(SYS_BRK, [old as usize + PAGE_SIZE, 0, 0]) != old + PAGE_SIZE as isize
+        || syscall(SYS_BRK, [old as usize, 0, 0]) != old
+        || syscall(SYS_BRK, [0; 3]) != old
+    {
+        println!("MAPPING_QUERY_REGRESSION brk failed old={}", old);
+        return 1;
+    }
+
+    let base = mmap_anonymous(0, 3 * PAGE_SIZE, MAP_PRIVATE_ANONYMOUS);
+    if base < 0 {
+        println!("MAPPING_QUERY_REGRESSION mmap failed ret={}", base);
+        return 1;
+    }
+    let base = base as usize;
+    let middle = base + PAGE_SIZE;
+    // Querying lazy pages must not fault them in. Round the last partial page up.
+    let query = |buf: &mut [u8; 3]| {
+        syscall(SYS_MINCORE, [base, 2 * PAGE_SIZE + 1, buf.as_mut_ptr() as usize])
+    };
+    let mut bits = [0xff; 3];
+    let lazy = query(&mut bits) == 0 && bits == [0; 3];
+    unsafe { core::ptr::write_volatile(middle as *mut u8, 42) };
+    let resident = query(&mut bits) == 0 && bits == [0, 1, 0];
+    let bad_output = syscall(SYS_MINCORE, [base, PAGE_SIZE, 1]);
+    let removed = syscall(SYSCALL_MUNMAP, [middle, PAGE_SIZE, 0]);
+    bits.fill(0xff);
+    let hole = query(&mut bits);
+    let _ = syscall(SYSCALL_MUNMAP, [base, PAGE_SIZE, 0]);
+    let _ = syscall(SYSCALL_MUNMAP, [base + 2 * PAGE_SIZE, PAGE_SIZE, 0]);
+    if !lazy
+        || !resident
+        || bad_output != EFAULT
+        || removed != 0
+        || hole != ENOMEM
+        || bits != [0xff; 3]
+    {
+        println!(
+            "MAPPING_QUERY_REGRESSION lazy={} resident={} bad={} unmap={} hole={} bits={:?}",
+            lazy, resident, bad_output, removed, hole, bits
+        );
+        return 1;
+    }
+    println!("MAPPING_QUERY_REGRESSION pass");
+    0
+}
+
 fn mremap_zero_copy_regression() -> i32 {
     const OLD_PAGES: usize = 2;
     const NEW_PAGES: usize = 3;
@@ -215,11 +268,58 @@ fn exercise_child_stack(round: usize) -> i32 {
     0
 }
 
+// memfd_create is currently implemented only on RISC-V.
+#[cfg(target_arch = "riscv64")]
+fn memfd_frame_regression() -> i32 {
+    const SYS_MEMFD_CREATE: usize = 279;
+    const SYS_PREAD64: usize = 67;
+    const SYS_PWRITE64: usize = 68;
+    const MFD_HUGETLB: usize = 0x4;
+    const MFD_HUGE_2MB: usize = 21 << 26;
+
+    for (size, flags) in [(PAGE_SIZE, 0), (1 << 21, MFD_HUGETLB | MFD_HUGE_2MB)] {
+        let fd = syscall(SYS_MEMFD_CREATE, [b"frames\0".as_ptr() as usize, flags, 0]);
+        if fd < 0 {
+            println!("MEMFD_FRAME_REGRESSION size={} create={}", size, fd);
+            return 1;
+        }
+        let fd = fd as usize;
+        // Cross the frame boundary and check that the preceding gap was zeroed.
+        let src = b"abcd";
+        let mut dst = [0xffu8; 6];
+        let written = syscall6(
+            SYS_PWRITE64,
+            [fd, src.as_ptr() as usize, src.len(), size - 2, 0, 0],
+        );
+        let received = syscall6(
+            SYS_PREAD64,
+            [fd, dst.as_mut_ptr() as usize, dst.len(), size - 4, 0, 0],
+        );
+        close(fd);
+        if written != 4 || received != 6 || dst != *b"\0\0abcd" {
+            println!(
+                "MEMFD_FRAME_REGRESSION size={} write={} read={} data={:?}",
+                size, written, received, dst
+            );
+            return 1;
+        }
+    }
+    println!("MEMFD_FRAME_REGRESSION pass");
+    0
+}
+
 #[no_mangle]
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if user_access_regression() != 0 || mremap_zero_copy_regression() != 0 {
+    if user_access_regression() != 0
+        || mapping_query_regression() != 0
+        || mremap_zero_copy_regression() != 0
+    {
+        return 1;
+    }
+    #[cfg(target_arch = "riscv64")]
+    if memfd_frame_regression() != 0 {
         return 1;
     }
 

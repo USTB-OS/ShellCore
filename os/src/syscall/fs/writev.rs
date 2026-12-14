@@ -103,7 +103,7 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
             };
             /*if fd == 2 {
                 print!("[STDERR PID {}] ", proc.pid.0);
-                for buf in &user_buffer.buffers {
+                for buf in user_buffer.segments() {
                     // 尝试将字节数组转为 UTF-8 字符串
                     if let Ok(s) = core::str::from_utf8(buf) {
                         print!("{}", s);

@@ -3,10 +3,9 @@ use alloc::sync::Arc;
 use alloc::string::{String, ToString};
 use crate::fs::{TmpfsDirInode, TmpfsFileInode, stat_to_statx};
 use core::fmt::{self, Write};
-use crate::mm::get_free_frames;
+use crate::mm::{memory_stats, MapPermission};
 use crate::syscall::fs::Statfs;
 use alloc::format;
-use crate::mm::MapPermission;
 use crate::process::TaskStatus;
 use crate::fs::ino::get_next_ino;
 use crate::syscall::errno::Errno;
@@ -484,14 +483,7 @@ impl VfsInode for ProcMapsInode {
         if let Some(task) = get_task(self.pid) {
             let mm = task.inner_exclusive_access().mm.clone();
             if let Some(mm) = mm {
-                let areas = mm.areas.read();
-                for area_arc in areas.values() {
-                    let area = area_arc.read();
-                    let start_va: usize = area.vpn_range.get_start().start_addr();
-                    let end_va: usize = area.vpn_range.get_end().start_addr();
-
-                    let perm = area.get_map_permission();
-
+                for (range, perm) in mm.mappings() {
                     let r = if perm.contains(MapPermission::R) { 'r' } else { '-' };
                     let w = if perm.contains(MapPermission::W) { 'w' } else { '-' };
                     let x = if perm.contains(MapPermission::X) { 'x' } else { '-' };
@@ -499,7 +491,7 @@ impl VfsInode for ProcMapsInode {
                     let _ = write!(
                         maps_str,
                         "{:08x}-{:08x} {}{}{}{} 00000000 00:00 0\n",
-                        start_va, end_va, r, w, x, p
+                        range.start, range.end, r, w, x, p
                     );
                 }
             }
@@ -939,10 +931,9 @@ impl MemInfoInode {
 
 impl VfsInode for MemInfoInode {
    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        let free_frames = get_free_frames(); 
-        let free_kb = free_frames * 4;
-        // 总内存使用设备树发现的运行期值，而不是构建时的 QEMU 参数假设。
-        let total_kb = crate::mm::memory_size() / 1024;
+        let stats = memory_stats();
+        let free_kb = stats.free_bytes / 1024;
+        let total_kb = stats.total_bytes / 1024;
         let mut local_buf = [0u8; 128];
         let mut writer = StackBuffer { buf: &mut local_buf, len: 0 };
         let _ = write!(

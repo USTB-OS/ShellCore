@@ -130,7 +130,7 @@ impl From<VirtPageNum> for usize {
 
 impl VirtAddr {
     /// Get the (floor) virtual page number
-    pub fn std_floor(&self) -> VirtPageNum {
+    pub(super) fn std_floor(&self) -> VirtPageNum {
         VirtPageNum(self.0 / PAGE_SIZE)
     }
 
@@ -221,7 +221,7 @@ impl From<PhysPageNum> for PhysAddr {
 impl VirtPageNum {
     /// 获取起始虚拟地址值（返回 64 位有符号值）
     /// 等价于 usize::from(VirtAddr::from(*self))
-    pub fn start_addr(&self) -> usize {
+    pub(super) fn start_addr(&self) -> usize {
         usize::from(VirtAddr::from(*self))
     }
 
@@ -255,18 +255,6 @@ impl PhysPageNum {
     pub(super) fn get_pte_array(&self) -> &'static mut [PageTableEntry] {
         let pa: PhysAddr = (*self).into();
         unsafe { core::slice::from_raw_parts_mut(pa.get_cached_addr() as *mut PageTableEntry, PAGE_SIZE>>3) }
-    }
-    /// Get the reference of page(array of bytes)
-    /// 以基本页为单位，返回该页页的字节数组
-    pub fn get_bytes_array(&self) -> &'static mut [u8] {
-        let pa: PhysAddr = (*self).into();
-        unsafe { core::slice::from_raw_parts_mut(pa.get_cached_addr() as *mut u8, PAGE_SIZE) }
-    }
-    /// 支持大页的版本
-    pub fn get_bytes_array_with_size(&self, page_size: super::PageSize) -> &'static mut [u8] {
-        let pa: PhysAddr = (*self).into();
-        assert!(pa.actual_aligned(page_size), "physical address 0x{:x} is not aligned by page size {}!", pa.0, page_size.size());
-        unsafe { core::slice::from_raw_parts_mut(pa.get_cached_addr() as *mut u8, page_size.size()) }
     }
 }
 
@@ -311,14 +299,14 @@ impl<T> SimpleRange<T>
 where
     T: StepByOne + Copy + PartialEq + PartialOrd + Debug,
 {
-    pub fn new(start: T, end: T) -> Self {
+    pub(super) fn new(start: T, end: T) -> Self {
         assert!(start <= end, "start {:?} > end {:?}!", start, end);
         Self { l: start, r: end }
     }
-    pub fn get_start(&self) -> T {
+    pub(super) fn get_start(&self) -> T {
         self.l
     }
-    pub fn get_end(&self) -> T {
+    pub(super) fn get_end(&self) -> T {
         self.r
     }
     pub(super) fn contains(&self, t: T) -> bool {

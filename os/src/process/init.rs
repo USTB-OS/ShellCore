@@ -4,7 +4,7 @@ use crate::arch::{
 };
 use crate::fs::ROOT_DENTRY;
 use crate::ipc::namespace::{IPCNamespace, NsProxy};
-use crate::mm::{KERNEL_SPACE, MemorySet};
+use crate::mm::{kernel_token, MemorySet};
 use crate::process::scheduler::runqueue::{SCHED_IDLE, SCHED_OTHER};
 use crate::process::signal::{SigHand, Signal, SignalAltStack, Sigpending, SignalFlags};
 use crate::process::task::{
@@ -126,7 +126,7 @@ impl TaskStruct {
 		*trap_cx = TrapContext::app_init_context(
 			entry_point,
 			initial_user_sp,
-			KERNEL_SPACE.token(),
+			kernel_token(),
 			kernel_stack_top,
 			trap_handler as *const () as usize,
 		);

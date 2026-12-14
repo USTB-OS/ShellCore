@@ -44,7 +44,7 @@ pub fn sys_recvfrom(
                         return Errno::EFAULT.as_isize();
                     };
                     let mut current = 0;
-                    for buffer in user_buf.buffers.iter_mut() {
+                    for buffer in user_buf.segments_mut() {
                         let copy_len = buffer.len().min(read_len - current);
                         buffer[..copy_len].copy_from_slice(&data[current..current + copy_len]);
                         current += copy_len;
@@ -106,7 +106,7 @@ pub fn sys_recvfrom(
                     return Errno::EFAULT.as_isize();
                 };
                 let mut copied = 0;
-                for buffer in user_buf.buffers.iter_mut() {
+                for buffer in user_buf.segments_mut() {
                     let copy_len = buffer.len().min(read_len.saturating_sub(copied));
                     if copy_len == 0 {
                         break;

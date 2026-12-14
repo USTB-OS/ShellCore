@@ -315,7 +315,7 @@ impl File for TcpSocket {
                 match socket.recv_slice(&mut temp_buf) {
                     Ok(recv_len) if recv_len > 0 => {
                         let mut current = 0;
-                        for buffer in buf.buffers.iter_mut() {
+                        for buffer in buf.segments_mut() {
                             let copy_len = buffer.len().min(recv_len.saturating_sub(current));
                             if copy_len == 0 {
                                 break;
@@ -377,7 +377,7 @@ impl File for TcpSocket {
         }
         let mut temp_buf = vec![0u8; buf.len()];
         let mut current = 0;
-        for buffer in buf.buffers.iter() {
+        for buffer in buf.segments() {
             let copy_len = buffer.len();
             temp_buf[current..current + copy_len].copy_from_slice(buffer);
             current += copy_len;
@@ -644,7 +644,7 @@ impl File for UdpSocket {
                 match socket.recv_slice(&mut temp_buf) {
                     Ok((recv_len, _meta)) => {
                         let mut current = 0;
-                        for buffer in buf.buffers.iter_mut() {
+                        for buffer in buf.segments_mut() {
                             let copy_len = buffer.len().min(recv_len.saturating_sub(current));
                             if copy_len == 0 {
                                 break;
@@ -688,7 +688,7 @@ impl File for UdpSocket {
         // 先把用户缓冲区的数据拷贝出来，避免在 loop 里面反复拷贝
         let mut temp_buf = alloc::vec![0u8; buf.len()];
         let mut current = 0;
-        for buffer in buf.buffers.iter() {
+        for buffer in buf.segments() {
             let copy_len = buffer.len();
             temp_buf[current..current + copy_len].copy_from_slice(buffer);
             current += copy_len;
@@ -874,7 +874,7 @@ impl File for UnixSocket {
         }
 
         let mut copied = 0usize;
-        for segment in buf.buffers.iter_mut() {
+        for segment in buf.segments_mut() {
             let copy_len = segment.len().min(packet.len().saturating_sub(copied));
             if copy_len == 0 {
                 break;
@@ -896,7 +896,7 @@ impl File for UnixSocket {
     fn write(&self, buf: UserBuffer) -> usize {
         let mut payload = vec![0u8; buf.len()];
         let mut payload_len = 0usize;
-        for segment in buf.buffers.iter() {
+        for segment in buf.segments() {
             let end = payload_len + segment.len();
             payload[payload_len..end].copy_from_slice(segment);
             payload_len = end;
@@ -926,7 +926,7 @@ impl File for UnixSocket {
 
         let mut payload = vec![0u8; write_len];
         let mut payload_len = 0usize;
-        for segment in buf.buffers.iter() {
+        for segment in buf.segments() {
             let copy_len = segment.len().min(write_len - payload_len);
             let end = payload_len + copy_len;
             payload[payload_len..end].copy_from_slice(&segment[..copy_len]);
@@ -1212,7 +1212,7 @@ impl File for RawSocket {
             if let Some(packet) = local_queue.pop_front() {
                 let len = packet.len();
                 let mut current = 0;
-                for buffer in buf.buffers.iter_mut() {
+                for buffer in buf.segments_mut() {
                     let copy_len = buffer.len().min(len.saturating_sub(current));
                     if copy_len == 0 {
                         break;
@@ -1235,7 +1235,7 @@ impl File for RawSocket {
                     let len = recv_slice.len();
                     let mut current = 0;
                     // 分散读：将底层的 IP 报文拷贝到用户态的 IoVec 数组中
-                    for buffer in buf.buffers.iter_mut() {
+                    for buffer in buf.segments_mut() {
                         let copy_len = buffer.len().min(len.saturating_sub(current));
                         if copy_len == 0 {
                             break;
@@ -1260,7 +1260,7 @@ impl File for RawSocket {
         let total_len = buf.len();
         let mut data = vec![0u8; total_len];
         let mut current = 0;
-        for buffer in buf.buffers.iter() {
+        for buffer in buf.segments() {
             let copy_len = buffer.len();
             data[current..current + copy_len].copy_from_slice(buffer);
             current += copy_len;

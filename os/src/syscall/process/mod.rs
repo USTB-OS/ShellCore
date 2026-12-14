@@ -284,7 +284,7 @@ pub(crate) fn clear_child_tid_and_wake(mm: &MemorySet, clear_child_tid: usize) {
 
     // Linux's clear_child_tid path issues FUTEX_WAKE without PRIVATE_FLAG.
     // Keep the same key domain as a user FUTEX_WAIT with no private flag.
-    let Some(key) = mm.futex_key(VirtAddr::from(clear_child_tid), false) else {
+    let Some(key) = mm.futex_key(clear_child_tid, false) else {
         return;
     };
     let queue = {
@@ -306,7 +306,7 @@ pub use crate::process::timer::{
 };
 pub use crate::{
     fs::*,
-    mm::{mmap, MemorySet, UserBuffer, VirtAddr},
+    mm::{mmap, MemorySet, UserBuffer},
     process::{
         registry::*,
         task::{

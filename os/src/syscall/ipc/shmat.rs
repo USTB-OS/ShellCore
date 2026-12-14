@@ -50,7 +50,7 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
 
     // 确定附加地址
     let attach_addr = if shmaddr == 0 {
-        // 由内核选择地址，通过 do_mmap 自动分配
+        // 由内核选择地址，通过 mmap 自动分配
         0
     } else if (shmflg & SHM_RND) != 0 {
         // SHM_RND: 向下对齐到 SHMLBA（通常等于 PAGE_SIZE）
@@ -72,7 +72,10 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
 
     let tmpfs = shm.inner();
 
-    let mapped_addr = match mmap::do_mmap(attach_addr, shm_size, prot, mmap_flags, Some(tmpfs), 0) {
+    let Some(mm) = crate::process::try_current_user_mm() else {
+        return EINVAL.as_isize();
+    };
+    let mapped_addr = match mm.mmap(attach_addr, shm_size, prot, mmap_flags, Some(tmpfs), 0) {
         Ok(addr) => addr,
         Err(e) => return e,
     };

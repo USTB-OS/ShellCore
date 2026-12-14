@@ -67,7 +67,7 @@ impl VfsInode for Ext4Inode {
         written
     }
 
-    fn get_shared_page(&self, logical_block: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_shared_page(&self, logical_block: usize) -> Option<Arc<crate::fs::PageCache>> {
         let _block_map_guard = self.block_map_lock.lock();
         let uses_extents =
             self.with_disk_inode(|disk_inode| disk_inode.i_flags & EXT4_EXTENTS_FL != 0);
@@ -75,7 +75,7 @@ impl VfsInode for Ext4Inode {
         // Fast targets are written directly by `write_at`. A zero-sized new
         // symlink can still be growing into a block-backed target here, so do
         // not reject it based on its pre-write on-disk size.
-        if let Some(cache) = crate::mm::mmap::SHARED_PAGE_CACHE_MANAGER
+        if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER
             .get_cached_file_page(self.inode_id as u64, logical_block)
         {
             return Some(cache);
@@ -108,7 +108,7 @@ impl VfsInode for Ext4Inode {
                 };
             }
             return Some(
-                crate::mm::mmap::SHARED_PAGE_CACHE_MANAGER.get_new_page_cache(
+                crate::fs::SHARED_PAGE_CACHE_MANAGER.get_new_page_cache(
                     self.inode_id as u64,
                     logical_block,
                     physical_block as u64,
@@ -117,7 +117,7 @@ impl VfsInode for Ext4Inode {
             );
         }
         Some(
-            crate::mm::mmap::SHARED_PAGE_CACHE_MANAGER
+            crate::fs::SHARED_PAGE_CACHE_MANAGER
                 .get_page_cache(
                     self.inode_id as u64,
                     logical_block,
@@ -128,9 +128,9 @@ impl VfsInode for Ext4Inode {
         )
     }
 
-    fn get_file_page(&self, logical_block: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_file_page(&self, logical_block: usize) -> Option<Arc<crate::fs::PageCache>> {
         let _block_map_guard = self.block_map_lock.lock();
-        if let Some(cache) = crate::mm::mmap::SHARED_PAGE_CACHE_MANAGER
+        if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER
             .get_cached_file_page(self.inode_id as u64, logical_block)
         {
             return Some(cache);
@@ -142,7 +142,7 @@ impl VfsInode for Ext4Inode {
             return None;
         }
         Some(
-            crate::mm::mmap::SHARED_PAGE_CACHE_MANAGER
+            crate::fs::SHARED_PAGE_CACHE_MANAGER
                 .get_page_cache(
                     self.inode_id as u64,
                     logical_block,
@@ -180,7 +180,7 @@ impl VfsInode for Ext4Inode {
                 read_end - (page_idx * page_size + page_off),
             );
 
-            let cache_manager = &crate::mm::mmap::SHARED_PAGE_CACHE_MANAGER;
+            let cache_manager = &crate::fs::SHARED_PAGE_CACHE_MANAGER;
             let cache = if let Some(cache) =
                 cache_manager.get_cached_file_page(self.inode_id as u64, page_idx)
             {

@@ -88,7 +88,7 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
         }
     }
 
-    let mut buffers = alloc::vec::Vec::new();
+    let mut buffers = UserBuffer::default();
     for i in 0..msg.msg_iovlen {
         let iov_ptr = (msg.msg_iov as *const IoVec).wrapping_add(i);
         let Ok(iov) = read_user(&mm, iov_ptr) else {
@@ -101,9 +101,9 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
         else {
             return EFAULT.as_isize();
         };
-        buffers.extend(pinned.buffers);
+        buffers.append(pinned);
     }
-    let read_len = file.read(UserBuffer::new(buffers));
+    let read_len = file.read(buffers);
     if read_len > 0
         && msg.msg_name != 0
         && msg.msg_namelen >= 12

@@ -224,7 +224,7 @@ impl File for OSInode {
     fn raw_read_at(&self, offset: usize, mut buf: UserBuffer) -> usize {
         let mut total_read = 0;
         let mut current_offset = offset;
-        for slice in buf.buffers.iter_mut() {
+        for slice in buf.segments_mut() {
             let read_len = self.inode().raw_read_at(current_offset, &mut *slice);
             if read_len == 0 {
                 break;
@@ -238,7 +238,7 @@ impl File for OSInode {
     fn raw_write_at(&self, offset: usize, buf: UserBuffer) -> usize {
         let mut total_write = 0;
         let mut current_offset = offset;
-        for slice in buf.buffers.iter() {
+        for slice in buf.segments() {
             let write_len = self.inode().raw_write_at(current_offset, &*slice);
             if write_len == 0 {
                 break;
@@ -255,7 +255,7 @@ impl File for OSInode {
 
         let mut total_read = 0;
         let mut current_offset = offset;
-        for slice in buf.buffers.iter_mut() {
+        for slice in buf.segments_mut() {
             let read_len = inode.read_at(current_offset, &mut *slice);
             if read_len == 0 {
                 break;
@@ -276,7 +276,7 @@ impl File for OSInode {
 
         let mut total_write = 0;
         let mut current_offset = offset;
-        for slice in buf.buffers.iter() {
+        for slice in buf.segments() {
             let write_len = inode.write_at(current_offset, &*slice);
             if write_len == 0 {
                 break;
@@ -457,12 +457,12 @@ impl File for OSInode {
         new_offset as isize
     }
 
-    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         // 转发给底层的具体文件系统 Inode
         self.inode().get_shared_page(page_offset)
     }
 
-    fn get_file_page(&self, page_offset: usize) -> Option<Arc<crate::mm::mmap::PageCache>> {
+    fn get_file_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
         self.inode().get_file_page(page_offset)
     }
 

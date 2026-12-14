@@ -56,7 +56,7 @@ pub use registry::{
 };
 
 pub use scheduler::processor::{
-    current_task, current_trap_cx, current_user_mm, current_user_token, run_tasks, schedule,
+    current_task, current_trap_cx, current_user_mm, try_current_user_mm, current_user_token, run_tasks, schedule,
     take_current_task, current_tid
 };
 pub use scheduler::wait::{

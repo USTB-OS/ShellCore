@@ -5,7 +5,7 @@ use lazy_static::lazy_static;
 
 use crate::{
     arch::config::PAGE_SIZE,
-    mm::{boot_memory, PhysAddr, PhysPageNum, SimpleRange},
+    mm::{dma_region, PhysAddr, PhysPageNum},
     sync::MPSafeCell,
 };
 
@@ -18,7 +18,7 @@ pub struct DmaMemManager {
     /// DMA 区域终点（不含）
     end_ppn: PhysPageNum,
     /// 已分配的左闭右开物理页号区间
-    allocated: Vec<SimpleRange<PhysPageNum>>,
+    allocated: Vec<core::ops::Range<PhysPageNum>>,
 }
 
 impl DmaMemManager {
@@ -42,19 +42,19 @@ impl DmaMemManager {
 
         let last_start = self.end_ppn.0 - pages;
         for start in self.start_ppn.0..=last_start {
-            let range = SimpleRange::new(PhysPageNum(start), PhysPageNum(start + pages));
+            let range = PhysPageNum(start)..PhysPageNum(start + pages);
             // 检查是否与已分配的范围重叠
             let overlaps = self.allocated.iter().any(|allocated| {
-                allocated.get_end().0 > range.get_start().0
-                    && allocated.get_start().0 < range.get_end().0
+                allocated.end > range.start && allocated.start < range.end
             });
             if overlaps {
                 continue;
             }
 
+            let phys_addr = range.start.into();
             self.allocated.push(range);
             return Some(DmaBuffer {
-                phys_addr: range.get_start().into(),
+                phys_addr,
                 pages,
             });
         }
@@ -73,7 +73,7 @@ impl DmaMemManager {
         let Some(index) = self
             .allocated
             .iter()
-            .position(|range| range.get_start() == start_ppn && range.get_end() == end_ppn)
+            .position(|range| range.start == start_ppn && range.end == end_ppn)
         else {
             return false;
         };
@@ -123,9 +123,7 @@ lazy_static! {
     /// 固定的DMA区域物理页管理器
     pub static ref DMA_MEMORY: MPSafeCell<DmaMemManager> = {
         // DMA 管理器与堆、页帧分配器共享同一份启动布局，避免区间重叠。
-        let memory = boot_memory();
-        let start = PhysAddr::from(memory.dma_start);
-        let end = PhysAddr::from(memory.dma_end);
-        MPSafeCell::new(DmaMemManager::new(start, end))
+        let region = dma_region();
+        MPSafeCell::new(DmaMemManager::new(region.start, region.end))
     };
 }

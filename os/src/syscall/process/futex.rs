@@ -99,7 +99,7 @@ pub fn sys_futex(
                 inner.signal_interrupted = false;
             }
             // Resolve the stable queue key after validating the futex word.
-            let Some(key) = mm.futex_key(VirtAddr::from(uaddr as usize), private_requested) else {
+            let Some(key) = mm.futex_key(uaddr as usize, private_requested) else {
                 return EFAULT.as_isize();
             };
             // Linux FUTEX_WAIT 的“比较用户值并挂入等待队列”必须相对
@@ -201,7 +201,7 @@ pub fn sys_futex(
                 return 0;
             }
 
-            let Some(key) = mm.futex_key(VirtAddr::from(uaddr as usize), private_requested) else {
+            let Some(key) = mm.futex_key(uaddr as usize, private_requested) else {
                 return EFAULT.as_isize();
             };
             let queue = {
@@ -246,11 +246,11 @@ pub fn sys_futex(
                 None
             };
 
-            let Some(src_key) = mm.futex_key(VirtAddr::from(uaddr as usize), private_requested)
+            let Some(src_key) = mm.futex_key(uaddr as usize, private_requested)
             else {
                 return EFAULT.as_isize();
             };
-            let Some(dst_key) = mm.futex_key(VirtAddr::from(uaddr2 as usize), private_requested)
+            let Some(dst_key) = mm.futex_key(uaddr2 as usize, private_requested)
             else {
                 return EFAULT.as_isize();
             };
@@ -286,7 +286,7 @@ pub fn sys_futex(
                 if (target as usize) & (core::mem::align_of::<i32>() - 1) != 0 {
                     continue;
                 }
-                let Some(key) = mm.futex_key(VirtAddr::from(target as usize), private_requested)
+                let Some(key) = mm.futex_key(target as usize, private_requested)
                 else {
                     continue;
                 };

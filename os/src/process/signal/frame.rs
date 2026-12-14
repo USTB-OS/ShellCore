@@ -226,9 +226,6 @@ pub(super) fn push_signal_frame(
 	};
 
 	let mm = task_inner.mm.as_ref()?.clone();
-	if !mm.ensure_writable_user_range(frame_sp, frame_size) {
-		return None;
-	}
 	if write_user(&mm, frame_sp as *mut SignalFrame, frame).is_err() {
 		return None;
 	}
@@ -249,12 +246,6 @@ pub(crate) fn restore_signal_context(task_inner: &mut TaskControlBlockInner) -> 
 	let _saved_mask = task_inner.signal_mask_backup.pop()?;
 	let mut trap_ctx = task_inner.trap_ctx_backup.pop()?;
 	let mm = task_inner.mm.as_ref()?.clone();
-	if !mm.ensure_readable_user_range(
-		ucontext_ptr,
-		core::mem::size_of::<SignalUserContext>(),
-	) {
-		return None;
-	}
 	let user_ctx: SignalUserContext =
 		read_user(&mm, ucontext_ptr as *const SignalUserContext).ok()?;
 	#[cfg(target_arch = "riscv64")]

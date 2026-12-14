@@ -143,7 +143,7 @@ impl File for Stdout {
         // Use the same lock as kernel print!/println! so all console sources
         // share one serialization boundary.
         let _console_lock = crate::console::CONSOLE_LOCK.exclusive_access();
-        for buffer in user_buf.buffers.iter() {
+        for buffer in user_buf.segments() {
             for &b in buffer.iter() {
                 crate::arch::sbi::console_putchar(b as usize);
             }
@@ -194,7 +194,7 @@ impl File for Stderr {
         // stderr is the same physical console as stdout.  Lock the whole
         // syscall, including all page-spanning UserBuffer segments.
         let _console_lock = crate::console::CONSOLE_LOCK.exclusive_access();
-        for buffer in user_buf.buffers.iter() {
+        for buffer in user_buf.segments() {
             for &b in buffer.iter() {
                 crate::arch::sbi::console_putchar(b as usize);
             }

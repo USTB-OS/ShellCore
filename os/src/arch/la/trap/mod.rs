@@ -4,7 +4,7 @@ use crate::process::scheduler::processor::current_user_asid;
 mod context;
 
 use crate::{KERNEL_STACK_SIZE, PAGE_SIZE, get_hart_id};
-use crate::mm::{read_user, write_user, MemorySet, VirtAddr};
+use crate::mm::{read_user, write_user, MemorySet, FaultAccess, FaultResult};
 use crate::syscall::syscall;
 use crate::task::{
     KernelStack, SignalFlags,
@@ -117,16 +117,8 @@ pub fn trap_from_kernel() -> ! {
             error!("[kernel][panic] current task has no user mm");
             loop {}
         };
-        let memory_set = mm;
-        let heap_bottom = memory_set.start_brk();
-        error!(
-            "[kernel][panic] current task snapshot: pid={}, tid={}, heap_bottom=0x{:x}, program_brk=0x{:x}",
-            task.getpid(),
-            task.gettid(),
-            heap_bottom,
-            memory_set.current_brk(),
-        );
-        memory_set.debug_dump_areas(Some(badv), Some(era));
+        error!("[kernel][panic] pid={}, tid={}", task.getpid(), task.gettid());
+        mm.debug_dump_areas(Some(badv), Some(era));
     } else {
         error!("[kernel][panic] no current task on this hart");
     }
@@ -640,163 +632,20 @@ pub fn trap_handler() -> ! {
                     exit_current_and_run_next(-11);
                     panic!("unreachable: exited task without mm");
                 };
-                let memory_set = mm;
-                let vpn = VirtAddr::from(badv).std_floor();
-                if ecode == 4 {
-                    warn!("PME fault");
-                    memory_set.handle_cow_fault(badv);
-                    if let Some(pte) = memory_set.translate(vpn) {
-                        if pte.is_valid() && pte.writable() && memory_set.set_pte_dirty(vpn) {
-                            break 'fault;
-                        } else {
-                            warn!(
-                                "pte is not writable or cannot set dirty: vpn=0x{:x}, pte=0x{:x}",
-                                vpn.0, pte.bits
-                            );
-                        }
-                    } else {
-                        warn!("pte not found for vpn=0x{:x}", vpn.0);
-                    }
-                }
-                if memory_set.handle_cow_fault(badv) {
-                    break 'fault;
-                }
-                if memory_set.handle_page_fault(badv) {
-                    break 'fault;
-                }
-                // A concurrent fault or a permission relaxation may already
-                // have installed a sufficient PTE while this hart still holds
-                // a stale negative/permission TLB entry. Refresh only this ASID.
-                let retry = match ecode {
-                    1 | 5 => memory_set.pte_satisfies(vpn, true, false, false),
-                    2 | 4 => memory_set.pte_satisfies(vpn, false, true, false),
-                    3 | 6 => memory_set.pte_satisfies(vpn, false, false, true),
-                    _ => false,
+                let access = match ecode {
+                    1 | 5 => Some(FaultAccess::Read),
+                    2 => Some(FaultAccess::Write),
+                    3 | 6 => Some(FaultAccess::Execute),
+                    4 => Some(FaultAccess::Modified),
+                    _ => None,
                 };
-                if retry {
-                    memory_set.flush_tlb_local();
-                    if matches!(ecode, 3 | 6) {
-                        unsafe { asm!("ibar 0") };
-                    }
-                    break 'fault;
-                }
-                match memory_set.translate(vpn) {
-                    Some(pte) => {
-                        trace!(
-                            "[kernel] user_fault_pte: current hart id={}, estat=0x{:x}, ecode={}(0x{:x}), esubcode=0x{:x}, era=0x{:x}, badv=0x{:x}, badi=0x{:x}, ra=0x{:x}, sp=0x{:x}, vpn=0x{:x}, pte_bits=0x{:x}, valid={}, r={}, w={}, x={}",
-                            get_hart_id(),
-                            estat,
-                            ecode_name,
-                            ecode,
-                            esubcode,
-                            era,
-                            badv,
-                            badi,
-                            current_trap_cx().r[1],
-                            current_trap_cx().r[3],
-                            vpn.0,
-                            pte.bits,
-                            pte.is_valid(),
-                            pte.readable(),
-                            pte.writable(),
-                            pte.executable(),
-                        );
-                    }
-                    None => {
-                        trace!(
-                            "[kernel] user_fault_pte: current hart id={}, estat=0x{:x}, ecode={}(0x{:x}), esubcode=0x{:x}, era=0x{:x}, badv=0x{:x}, badi=0x{:x}, ra=0x{:x}, sp=0x{:x}, vpn=0x{:x}, pte=<none>",
-                            get_hart_id(),
-                            estat,
-                            ecode_name,
-                            ecode,
-                            esubcode,
-                            era,
-                            badv,
-                            badi,
-                            current_trap_cx().r[1],
-                            current_trap_cx().r[3],
-                            vpn.0,
-                        );
+                if let Some(access) = access {
+                    if mm.resolve_user_fault(badv, access) == FaultResult::Resolved {
+                        break 'fault;
                     }
                 }
-                        // BRK(ecode=0xc): 验证 ERA 处物理页内容
-                    /*if ecode == 0xc {
-                        let era_vpn = VirtAddr::from(era).floor();
-                        let era_offset = era & 0xFFF;
-                        // 读取硬件CSR中实际的PGDL值
-                        let hw_pgdl: usize;
-                        let hw_asid: usize;
-                        unsafe {
-                            asm!("csrrd {}, 0x19", out(reg) hw_pgdl);
-                            asm!("csrrd {}, 0x18", out(reg) hw_asid);
-                        }
-                        error!(
-                            "[BRK诊断] hw_pgdl=0x{:x}, hw_asid=0x{:x}, 软件pgdl=0x{:x}",
-                            hw_pgdl, hw_asid, inner.get_user_token()
-                        );
-                        match inner.memory_set.translate(era_vpn) {
-                            Some(era_pte) => {
-                                let era_ppn = era_pte.ppn();
-                                let page_bytes = era_ppn.get_bytes_array();
-                                let w = u32::from_le_bytes([
-                                    page_bytes[era_offset],
-                                    page_bytes[era_offset+1],
-                                    page_bytes[era_offset+2],
-                                    page_bytes[era_offset+3],
-                                ]);
-                                // 也通过硬件PGDL手动遍历页表
-                                use crate::mm::PageTable;
-                                let hw_pt = PageTable::from_token(hw_pgdl);
-                                let hw_pte_result = hw_pt.find_pte(era_vpn);
-                                let (hw_ppn_val, hw_pte_bits) = match hw_pte_result {
-                                    Some(hw_pte) => (hw_pte.ppn().0, hw_pte.bits),
-                                    None => (0xdead, 0x0),
-                                };
-                                error!(
-                                    "[BRK诊断] era=0x{:x} vpn=0x{:x} 软件ppn=0x{:x} pte=0x{:x} 物理指令={:#010x} badi={:#010x}",
-                                    era, era_vpn.0, era_ppn.0, era_pte.bits, w, badi
-                                );
-                                error!(
-                                    "[BRK诊断] 硬件页表查找: hw_ppn=0x{:x} hw_pte=0x{:x}",
-                                    hw_ppn_val, hw_pte_bits
-                                );
-                            }
-                            None => {
-                                error!("[BRK诊断] era=0x{:x}, era_vpn=0x{:x}, 软件页表无PTE!", era, era_vpn.0);
-                            }
-                        }
-                    }*/
-            /*if is_brk_process() && (BRK_PRINTF_START..BRK_PRINTF_END).contains(&era) {
-                let cx = current_trap_cx();
-                debug_dump_brk_snapshot("fault_window", cx, current_user_token());
-                debug_dump_user_stack_window(
-                 "fault_window_varargs",
-                    current_user_token(),
-                cx.r[3] + 120,
-                8,
-                );
-            }*/
-                // 未处理的异常，视为段错误
-                if let Some(task) = current_task() {
-                    let mm = task.inner_exclusive_access().mm.as_ref().cloned();
-                    let Some(mm) = mm else {
-                        trace!("[kernel] trap_handler: pid={}, tid={}, no user mm", task.getpid(), task.gettid());
-                        exit_current_and_run_next(-11);
-                        panic!("unreachable: exited task without mm");
-                    };
-                    let memory_set = mm;
-                    let heap_bottom = memory_set.start_brk();
-                    trace!(
-                        "[kernel] trap_handler: pid={}, tid={}, heap_bottom=0x{:x}, program_brk=0x{:x}",
-                        task.getpid(),
-                        task.gettid(),
-                        heap_bottom,
-                        memory_set.current_brk(),
-                    );
-                    // inner.memory_set.debug_dump_areas(Some(badv), Some(era));
-                } else {
-                    trace!("[kernel] trap_handler: no current task");
-                }
+                trace!("[kernel] unhandled exception pid={} tid={} ecode={} era={:#x} badv={:#x}",
+                    task.getpid(), task.gettid(), ecode, era, badv);
                 current_add_signal(SignalFlags::SIGSEGV);
             }
         }

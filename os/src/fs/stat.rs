@@ -128,3 +128,21 @@ pub fn stat_to_statx(stat: Stat) -> Statx {
         __spare2: [0; 14],
     }
 }
+
+/// 文件系统容量和挂载属性的用户态 ABI。
+#[repr(C)]
+#[derive(zerocopy::IntoBytes, zerocopy::Immutable, Debug, Clone, Copy)]
+pub struct Statfs {
+    pub f_type: u64,       // 文件系统类型
+    pub f_bsize: u64,      // 最佳传输块大小 (通常 4096)
+    pub f_blocks: u64,     // 磁盘总块数
+    pub f_bfree: u64,      // 剩余块数
+    pub f_bavail: u64,     // 普通用户可用的剩余块数
+    pub f_files: u64,      // 总 inode 节点数
+    pub f_ffree: u64,      // 剩余 inode 节点数
+    pub f_fsid: [u32; 2],  // 文件系统 ID
+    pub f_namelen: u64,    // 最大文件名长度
+    pub f_frsize: u64,     // 碎片大小
+    pub f_flags: u64,      // 挂载标志
+    pub f_spare: [u64; 4], // 保留字段
+}

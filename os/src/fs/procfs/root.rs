@@ -10,7 +10,7 @@ use super::{
 use crate::fs::{dir_entry::dirent_type_from_mode, TmpfsDirInode, TmpfsFileInode, ROOT_DENTRY};
 use crate::fs::{get_next_ino, InodeDirectory, InodeMetadata, InodePages, Stat, VfsInode};
 use crate::syscall::errno::Errno;
-use crate::syscall::fs::Statfs;
+use crate::fs::Statfs;
 use alloc::{collections::BTreeMap, string::String, sync::Arc};
 
 fn list_process_ids() -> alloc::vec::Vec<usize> {

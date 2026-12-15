@@ -1,7 +1,6 @@
 //! 虚拟文件系统的inode号管理
  
 use crate::drivers::block::BLOCK_DEVICE;
-use crate::ext4fs::superblock::{Ext4SuperBlockDisk, Ext4SuperBlock};
 
 use lazy_static::lazy_static;
 
@@ -15,9 +14,7 @@ lazy_static! {
 
 /// 读取磁盘inode号上限（从超级块中）
 pub fn get_disk_ino_max() -> u64 {
-    let disk_sb = Ext4SuperBlockDisk::new(BLOCK_DEVICE.clone());
-    let sb = Ext4SuperBlock::new(disk_sb);
-    sb.total_inodes as u64
+    crate::ext4fs::inode_limit(BLOCK_DEVICE.clone())
 }
 
 /// 分配下一个可用的inode号

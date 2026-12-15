@@ -7,7 +7,7 @@ mod stat;
 pub use file::File;
 pub use locks::{file_locks_conflict, lock_ranges_overlap, FileLock};
 pub use poll::{PollEvents, PollQueue};
-pub use stat::{stat_to_statx, Stat, Statx, StatxTimestamp};
+pub use stat::{stat_to_statx, Statfs, Stat, Statx, StatxTimestamp};
 
 mod mapping;
 pub(crate) use mapping::FileMapping;

@@ -4,7 +4,7 @@ use crate::auth::PermStat;
 use crate::fs::dir_entry::{append_dirent_record, dirent_type_from_mode};
 use crate::fs::{InodeDirectory, InodeMetadata, InodePages, Stat, TimeSpec, VfsInode};
 use crate::syscall::errno::Errno;
-use crate::syscall::fs::Statfs;
+use crate::fs::Statfs;
 use alloc::string::{String, ToString};
 use alloc::{collections::BTreeMap, sync::Arc};
 use spin::Mutex;

@@ -8,7 +8,7 @@ mod system;
 
 use crate::fs::Stat;
 use crate::syscall::errno::Errno;
-use crate::syscall::fs::Statfs;
+use crate::fs::Statfs;
 use alloc::sync::Arc;
 pub use root::mount_procfs;
 

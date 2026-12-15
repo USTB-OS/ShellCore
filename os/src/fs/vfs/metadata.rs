@@ -1,6 +1,6 @@
 use crate::auth::PermStat;
 use crate::fs::{Stat, Statx, TimeSpec};
-use crate::syscall::{errno::Errno, fs::Statfs};
+use crate::{errno::Errno, fs::Statfs};
 
 pub trait InodeMetadata {
     fn ino(&self) -> u64;

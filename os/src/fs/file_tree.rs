@@ -260,10 +260,7 @@ impl Dentry {
 
 lazy_static! {
     pub static ref ROOT_DENTRY: Arc<Dentry> = {
-        // 用 get_inode() 而不是原地创建，保证经过映射缓存
-        let ext4fs = Arc::new(crate::ext4fs::ext4::Ext4FS::open(BLOCK_DEVICE.clone()));
-        let vfs_inode = ext4fs.get_inode(2);
-
+        let vfs_inode = crate::ext4fs::root_inode(BLOCK_DEVICE.clone());
         Dentry::new(
             String::from("/"),
             vfs_inode,

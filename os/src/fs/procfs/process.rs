@@ -6,7 +6,7 @@ use super::{
 use crate::fs::{get_next_ino, InodeDirectory, InodeMetadata, InodePages, Stat, VfsInode};
 use crate::process::TaskStatus;
 use crate::syscall::errno::Errno;
-use crate::syscall::fs::Statfs;
+use crate::fs::Statfs;
 use alloc::{format, sync::Arc};
 
 fn proc_state_char(status: TaskStatus) -> char {

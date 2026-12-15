@@ -13,7 +13,7 @@ pub fn sys_chdir(path: *const u8) -> isize {
     if !entry.inode.get_stat().permissions().mode.is_dir() {
         return ENOTDIR.as_isize();
     }
-    let fs = current_task().unwrap().inner_exclusive_access().fs.clone();
+    let fs = current_task().unwrap().fs();
     fs.exclusive_access().set_pwd(entry);
     0
 }

@@ -1,18 +1,19 @@
 use super::frame::push_signal_frame;
-use crate::process::{current_task, SignalFlags, TaskControlBlock, TaskStructInner};
-use crate::process::trap::TrapContext;
+use crate::arch::trap::TrapContext;
+use crate::process::{current_task, SignalFlags, TaskStruct, TaskStructInner};
 use alloc::sync::Arc;
 
-pub(crate) fn inner_has_pending_sigkill(inner: &TaskStructInner) -> bool {
-    inner.pending.contains(SignalFlags::SIGKILL)
+pub(in crate::process) fn inner_has_pending_sigkill(inner: &TaskStructInner) -> bool {
+    inner.signals.pending.contains(SignalFlags::SIGKILL)
         || inner
+            .signals
             .signal
             .exclusive_access()
             .pending_flags()
             .contains(SignalFlags::SIGKILL)
 }
 
-pub(crate) fn has_pending_sigkill(task: &Arc<TaskControlBlock>) -> bool {
+pub(crate) fn has_pending_sigkill(task: &Arc<TaskStruct>) -> bool {
     let inner = task.inner_exclusive_access();
     inner_has_pending_sigkill(&inner)
 }
@@ -21,23 +22,18 @@ pub(crate) fn has_pending_sigkill(task: &Arc<TaskControlBlock>) -> bool {
 pub fn current_add_signal(signal: SignalFlags) {
     let task = current_task().unwrap();
     let mut task_inner = task.inner_exclusive_access();
-    task_inner.pending.insert(signal);
+    task_inner.signals.pending.insert(signal);
     // println!(
     //     "[K] current_add_signal:: current task sigflag {:?}",
     //     task_inner.signals
     // );
 }
 
-pub fn mark_signal_interrupted(task: &Arc<TaskControlBlock>) {
-    let mut task_inner = task.inner_exclusive_access();
-    task_inner.signal_interrupted = true;
-}
-
 pub fn take_current_signal_interrupted() -> bool {
     let task = current_task().unwrap();
     let mut task_inner = task.inner_exclusive_access();
-    let interrupted = task_inner.signal_interrupted;
-    task_inner.signal_interrupted = false;
+    let interrupted = task_inner.signals.signal_interrupted;
+    task_inner.signals.signal_interrupted = false;
     interrupted
 }
 
@@ -47,16 +43,15 @@ pub fn handle_signals() {
     let task = current_task().unwrap();
     let mut task_inner = task.inner_exclusive_access();
 
-
     // 不可被屏蔽的信号集
     let unmaskable = (SignalFlags::SIGKILL | SignalFlags::SIGSTOP);
     // 从掩码中移除不可屏蔽
-    task_inner.blocked.remove(unmaskable);
-    let thread_signals = task_inner.pending.flags();
-    let signal = task_inner.signal.clone();
+    task_inner.signals.blocked.remove(unmaskable);
+    let thread_signals = task_inner.signals.pending.flags();
+    let signal = task_inner.signals.signal.clone();
     let shared_signals = signal.exclusive_access().pending_flags();
     let raw_signals = thread_signals | shared_signals;
-    let mask = task_inner.blocked;
+    let mask = task_inner.signals.blocked;
     let pending = {
         let mut copy = raw_signals;
         copy.remove(mask);
@@ -71,7 +66,7 @@ pub fn handle_signals() {
         let sig = pending_bits.trailing_zeros() as usize;
         let flag = SignalFlags::from_bits(1 << sig).unwrap();
         if thread_signals.contains(flag) {
-            task_inner.pending.remove(flag);
+            task_inner.signals.pending.remove(flag);
         } else {
             // A process-directed signal is consumed by exactly one unblocked
             // member of the thread group.
@@ -81,26 +76,37 @@ pub fn handle_signals() {
         // 跳到处理函数
         call_signal_handler(sig, flag);
     } else {
-        if let Some(saved_mask) = task_inner.sigsuspend_saved_mask.take() {
-            task_inner.blocked = saved_mask;
+        if let Some(saved_mask) = task_inner.signals.sigsuspend_saved_mask.take() {
+            task_inner.signals.blocked = saved_mask;
         }
         // 无待处理信号
         if raw_signals.bits() != 0 {
-            warn!("[SIG PROBE] Signals exist ({:#x}) but fully masked ({:#x})", raw_signals, mask);
+            warn!(
+                "[SIG PROBE] Signals exist ({:#x}) but fully masked ({:#x})",
+                raw_signals, mask
+            );
         }
     }
 }
 
 /// call user signal handler
 /// 跳到用户态的信号处理函数
-fn  call_signal_handler(sig: usize, signal: SignalFlags) {
+fn call_signal_handler(sig: usize, signal: SignalFlags) {
     warn!("[SIG PROBE] Calling handler for sig: {}", sig);
     let task = current_task().unwrap();
-    warn!("[SIG PROBE] Selected PID {} TID {}", task.getpid(), task.gettid());
+    warn!(
+        "[SIG PROBE] Selected PID {} TID {}",
+        task.getpid(),
+        task.gettid()
+    );
     let mut task_inner = task.inner_exclusive_access();
     warn!("[SIG PROBE] Locked TID {}", task.gettid());
     let action = {
-        task_inner.signal_hand.exclusive_access().action(sig)
+        task_inner
+            .signals
+            .signal_hand
+            .exclusive_access()
+            .action(sig)
     };
     let handler = action.handler;
     let mask = action.mask;
@@ -119,34 +125,34 @@ fn  call_signal_handler(sig: usize, signal: SignalFlags) {
     const SIG_IGN: usize = 1;
 
     let (saved_mask, restore_sigsuspend_mask) =
-        match task_inner.sigsuspend_saved_mask.take() {
+        match task_inner.signals.sigsuspend_saved_mask.take() {
             Some(mask) => (mask, true),
-            None => (task_inner.blocked, false),
+            None => (task_inner.signals.blocked, false),
         };
 
     if handler == SIG_IGN {
         if restore_sigsuspend_mask {
-            task_inner.blocked = saved_mask;
+            task_inner.signals.blocked = saved_mask;
         }
         return; // 返回，正常trap_return
     }
-    
+
     if handler != SIG_DFL {
         // 非默认，回到用户态处理
         // 先保存 mask 和上下文
-        task_inner.signal_mask_backup.push(saved_mask);
-        
+        task_inner.signals.signal_mask_backup.push(saved_mask);
+
         // 屏蔽 action 中指定的掩码
-        task_inner.blocked |= mask;
+        task_inner.signals.blocked |= mask;
 
         const SA_NODEFER: usize = 0x40000000;
         // 如果没有 SA_NODEFER 标志，则在处理信号时自动屏蔽该信号
         if action.flags & SA_NODEFER == 0 {
-            task_inner.blocked.insert(signal);
+            task_inner.signals.blocked.insert(signal);
         }
 
         let trap_ctx = task_inner.get_trap_cx();
-        task_inner.trap_ctx_backup.push(*trap_ctx);
+        task_inner.signals.trap_ctx_backup.push(*trap_ctx);
         warn!(
             "[SIG PROBE] Building frame pc={:#x} sp={:#x}",
             trap_ctx.get_rt(),
@@ -160,13 +166,12 @@ fn  call_signal_handler(sig: usize, signal: SignalFlags) {
             action.flags & SA_ONSTACK != 0,
         ) else {
             warn!("[SIG PROBE] Failed to write signal frame");
-            task_inner.term_signal = Some(sig as i32 + 1);
+            task_inner.signals.term_signal = Some(sig as i32 + 1);
             return;
         };
         warn!(
             "[SIG PROBE] Frame ready info={:#x} uctx={:#x}",
-            info_ptr,
-            ucontext_ptr
+            info_ptr, ucontext_ptr
         );
 
         #[cfg(target_arch = "riscv64")]
@@ -183,7 +188,7 @@ fn  call_signal_handler(sig: usize, signal: SignalFlags) {
                 ucontext_ptr
             );
         }
-        
+
         trap_ctx.set_rt(handler);
         trap_ctx.set_a0(sig + 1 /* 内核编号->用户编号 */);
         trap_ctx.set_a1(info_ptr);
@@ -196,7 +201,7 @@ fn  call_signal_handler(sig: usize, signal: SignalFlags) {
             trap_ctx.get_rt(),
             trap_ctx.get_sp()
         );
-    } else { 
+    } else {
         warn!(
             "[SIG PROBE] PID {} (tid {}) default handling for signal {} ({:?})",
             task.getpid(),
@@ -206,28 +211,32 @@ fn  call_signal_handler(sig: usize, signal: SignalFlags) {
         );
         // 由内核处理
         match signal {
-            SignalFlags::SIGCHLD 
-            | SignalFlags::SIGURG 
-            | SignalFlags::SIGWINCH => {
+            SignalFlags::SIGCHLD | SignalFlags::SIGURG | SignalFlags::SIGWINCH => {
                 // 目前的实现这些默认忽略
                 info!("[K] ignore default signal {:?}", signal);
             }
-             SignalFlags::SIGSTOP => {
-                task_inner.frozen = true;
+            SignalFlags::SIGSTOP => {
+                task_inner.signals.frozen = true;
             }
-            SignalFlags::SIGCONT => { // continue
-                task_inner.frozen = false;
+            SignalFlags::SIGCONT => {
+                // continue
+                task_inner.signals.frozen = false;
             }
             _ => {
                 // 其他信号默认杀死任务
                 // 此处标注为kill后稍后会调用exit_current_and_run_next，这里不直接调用
-                task_inner.term_signal = Some(sig as i32 + 1);
+                task_inner.signals.term_signal = Some(sig as i32 + 1);
                 let pid = task.getpid();
-                warn!("[SIG_DEATH] PID {} killed by signal {} ({:?})", pid, sig as i32 + 1, signal);
+                warn!(
+                    "[SIG_DEATH] PID {} killed by signal {} ({:?})",
+                    pid,
+                    sig as i32 + 1,
+                    signal
+                );
             }
         }
         if restore_sigsuspend_mask {
-            task_inner.blocked = saved_mask;
+            task_inner.signals.blocked = saved_mask;
         }
     }
 }
@@ -247,7 +256,7 @@ pub fn check_pending_signal() -> bool {
     const SIG_DFL: usize = 0;
     const SIG_IGN: usize = 1;
     let task = current_task().unwrap();
-    let signal_hand = task.inner_exclusive_access().signal_hand.clone();
+    let signal_hand = task.signal_hand();
     let actions = signal_hand.exclusive_access();
     let mut bits = pending.bits();
 
@@ -260,8 +269,7 @@ pub fn check_pending_signal() -> bool {
             continue;
         }
         if action.handler == SIG_DFL {
-            let flag = SignalFlags::from_bits(1u64 << sig)
-                .unwrap_or(SignalFlags::empty());
+            let flag = SignalFlags::from_bits(1u64 << sig).unwrap_or(SignalFlags::empty());
             if matches!(
                 flag,
                 SignalFlags::SIGCHLD | SignalFlags::SIGURG | SignalFlags::SIGWINCH
@@ -283,7 +291,7 @@ pub fn pending_signal_should_restart() -> bool {
 
     let pending = get_pending_signals();
     let task = current_task().unwrap();
-    let signal_hand = task.inner_exclusive_access().signal_hand.clone();
+    let signal_hand = task.signal_hand();
     let actions = signal_hand.exclusive_access();
     let mut bits = pending.bits();
 
@@ -295,8 +303,7 @@ pub fn pending_signal_should_restart() -> bool {
             continue;
         }
         if action.handler == SIG_DFL {
-            let flag = SignalFlags::from_bits(1u64 << sig)
-                .unwrap_or(SignalFlags::empty());
+            let flag = SignalFlags::from_bits(1u64 << sig).unwrap_or(SignalFlags::empty());
             if matches!(
                 flag,
                 SignalFlags::SIGCHLD | SignalFlags::SIGURG | SignalFlags::SIGWINCH
@@ -315,13 +322,12 @@ pub fn pending_signal_should_restart() -> bool {
 pub fn get_pending_signals() -> SignalFlags {
     let task = current_task().unwrap();
     let task_inner = task.inner_exclusive_access();
-    let thread_pending = task_inner.pending.flags();
-    let shared_pending = task_inner.signal.exclusive_access().pending_flags();
+    let thread_pending = task_inner.signals.pending.flags();
+    let shared_pending = task_inner.signals.signal.exclusive_access().pending_flags();
     let raw_signals = thread_pending | shared_pending;
-    let pending = raw_signals.bits() & !(
-        task_inner.blocked.bits() & 
-        !(SignalFlags::SIGKILL | SignalFlags::SIGSTOP).bits()
-    );
+    let pending = raw_signals.bits()
+        & !(task_inner.signals.blocked.bits()
+            & !(SignalFlags::SIGKILL | SignalFlags::SIGSTOP).bits());
     debug!("current task get_pending_signals: {:?}", pending);
     SignalFlags::from_bits(pending).unwrap_or(SignalFlags::empty())
 }

@@ -105,13 +105,9 @@ impl VfsInode for ProcStatInode {
         let Some(task) = get_task(self.pid) else {
             return Err(Errno::ESRCH);
         };
-        let (ppid, state) = {
-            let inner = task.inner_exclusive_access();
-            (
-                inner.parent.upgrade().map_or(0, |parent| parent.getpid()),
-                proc_state_char(inner.state),
-            )
-        };
+        let snapshot = task.snapshot();
+        let ppid = snapshot.ppid;
+        let state = proc_state_char(snapshot.state);
         let stat_line = format!(
             "{} ({}) {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
             self.pid,
@@ -159,7 +155,7 @@ impl OomScoreAdjInode {
 impl VfsInode for OomScoreAdjInode {
     fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let task = get_task(self.pid).ok_or(Errno::ESRCH)?;
-        let score = task.inner_exclusive_access().oom_score_adj;
+        let score = task.snapshot().oom_score_adj;
 
         // 格式化为字符串
         let score_str = format!("{}\n", score);
@@ -178,7 +174,7 @@ impl VfsInode for OomScoreAdjInode {
             return Err(Errno::EINVAL);
         }
         let task = get_task(self.pid).ok_or(Errno::ESRCH)?;
-        task.inner_exclusive_access().oom_score_adj = value;
+        task.set_oom_score_adj(value);
         Ok(buf.len())
     }
     fn truncate(&self, _len: usize) -> Result<(), Errno> {
@@ -226,14 +222,16 @@ impl VfsInode for ProcStatusInode {
             None => return Err(Errno::ESRCH),
         };
 
-        let (uid, euid, gid, egid, locked_kb) = {
-            let cred = task.inner_exclusive_access().cred.clone();
-            let cred = cred.exclusive_access();
-            (cred.uid(), cred.euid(), cred.gid(), cred.egid(), 0)
+        let snapshot = task.snapshot();
+        let state = match proc_state_char(snapshot.state) {
+            'R' => "R (running)",
+            'Z' => "Z (zombie)",
+            _ => "S (sleeping)",
         };
-
+        let (uid,euid,gid,egid) = snapshot.ids;
+        let locked_kb = snapshot.locked_bytes / 1024;
         let status_str = format!(
-            "Name:\toscomp_proc\nState:\tR (running)\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nGroups:\t0\nVmLck:\t{:>8} kB\n",
+            "Name:\toscomp_proc\nState:\t{state}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nGroups:\t0\nVmLck:\t{:>8} kB\n",
             uid, euid, uid, uid,
             gid, egid, gid, gid,
             locked_kb

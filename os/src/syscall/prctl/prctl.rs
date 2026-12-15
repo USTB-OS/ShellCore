@@ -13,20 +13,13 @@ pub fn sys_prctl(option: usize, _arg2: usize, _arg3: usize, _arg4: usize, _arg5:
                 return -EINVAL;
             };
             let task = current_task().unwrap();
-            let mut inner = task.inner_exclusive_access();
-            inner.comm = [0; 10];
-            let name_bytes = name.as_bytes();
-            let copy_len = name_bytes.len().min(inner.comm.len() - 1);
-            inner.comm[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
+            task.set_name(&name);
             0
         },
         PR_GETNAME => {
             // 与set相反
             let task = current_task().unwrap();
-            let name = {
-                let inner = task.inner_exclusive_access();
-                inner.comm
-            };
+            let name = task.name();
             let mut out = [0u8; 16];
             let copy_len = name.iter().position(|byte| *byte == 0).unwrap_or(name.len());
             out[..copy_len].copy_from_slice(&name[..copy_len]);

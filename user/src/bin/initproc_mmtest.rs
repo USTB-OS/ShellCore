@@ -680,6 +680,70 @@ fn path_regression() -> i32 {
     0
 }
 
+fn signal_sched_regression() -> bool {
+    const SETPARAM: usize = 118;
+    const GETPARAM: usize = 121;
+    const TKILL: usize = 130;
+    const SIGPROCMASK: usize = 135;
+    const SIGTIMEDWAIT: usize = 137;
+    const GETTID: usize = 178;
+    let mut priority = -1i32;
+    let param = &mut priority as *mut i32 as usize;
+    if syscall(GETPARAM, [0, param, 0]) != 0 || priority != 0 {
+        return false;
+    }
+    let invalid = 1i32;
+    if syscall(SETPARAM, [0, &invalid as *const i32 as usize, 0]) != -22
+        || syscall(SETPARAM, [0, param, 0]) != 0
+    {
+        return false;
+    }
+    let mask = 1usize << 9; // SIGUSR1
+    let mask_ptr = &mask as *const usize as usize;
+    let timeout = [0usize; 2];
+    let poll = [mask_ptr, 0, timeout.as_ptr() as usize, 8, 0, 0];
+    let tid = syscall(GETTID, [0; 3]) as usize;
+    syscall6(SIGPROCMASK, [0, mask_ptr, 0, 8, 0, 0]) == 0
+        && syscall6(SIGTIMEDWAIT, poll) == -11
+        && syscall(TKILL, [tid, 10, 0]) == 0
+        && syscall6(SIGTIMEDWAIT, poll) == 10
+        && syscall6(SIGTIMEDWAIT, poll) == -11
+}
+
+fn child_wait_regression() -> i32 {
+    const WAITID: usize = 95;
+    const WAIT4: usize = 260;
+    const WEXITED: usize = 4;
+    const WNOWAIT: usize = 0x0100_0000;
+    let child = fork();
+    if child == 0 {
+        if !signal_sched_regression() {
+            exit(1);
+        }
+        exit(37);
+    }
+    if child < 0 {
+        return 1;
+    }
+    let pid = child as usize;
+    let mut info = [0i32; 32];
+    let mut status = 0i32;
+    // Neither an observation nor a failed copyout may consume the exit.
+    if syscall6(WAITID, [1, pid, info.as_mut_ptr() as usize, WEXITED | WNOWAIT, 0, 0]) != 0
+        || info[4] != child as i32 || info[6] != 37
+        || syscall(WAIT4, [pid, usize::MAX, 0]) != -14
+        || syscall6(WAITID, [1, pid, usize::MAX, WEXITED, 0, 0]) != -14
+        || waitpid(pid, &mut status) != child || status != 37 << 8
+        || syscall(WAIT4, [pid, 0, 1]) != -10
+    {
+        println!("CHILD_WAIT_REGRESSION failed pid={} status={}", child, status);
+        return 1;
+    }
+    println!("SIGNAL_SCHED_REGRESSION pass");
+    println!("CHILD_WAIT_REGRESSION pass");
+    0
+}
+
 fn virtual_fs_regression() -> i32 {
     const AT_FDCWD: usize = (-100isize) as usize;
     let open =
@@ -1102,7 +1166,8 @@ fn file_io_regression() -> i32 {
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if virtual_fs_regression() != 0
+    if child_wait_regression() != 0
+        || virtual_fs_regression() != 0
         || path_regression() != 0
         || inode_io_regression() != 0
         || file_io_regression() != 0

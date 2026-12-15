@@ -3,7 +3,7 @@ use super::*;
 pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
     let task = current_task().unwrap();
     let mm = current_user_mm();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let (file, status) = {
             let inner = files.exclusive_access();
             const O_PATH: usize = 0o10000000;

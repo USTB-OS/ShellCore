@@ -7,11 +7,6 @@ use super::*;
 /// 目前支持的标志: UNAME26 (0x0020000) 影响 uname() 的 release 字段输出
 pub fn sys_personality(persona: usize) -> isize {
     let task = current_task().unwrap();
-    let mut inner = task.inner_exclusive_access();
-    let old = inner.personality;
-    // persona == 0xffffffff 表示仅查询，不修改
-    if persona != 0xffffffff {
-        inner.personality = persona;
-    }
+    let old = task.personality((persona != 0xffffffff).then_some(persona));
     old as isize
 }

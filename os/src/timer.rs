@@ -7,7 +7,7 @@ use lazy_static::lazy_static;
 use spin::Mutex;
 
 use crate::process::scheduler::runqueue::wake_up_task;
-use crate::process::{SignalFlags, TaskControlBlock, TaskStatus};
+use crate::process::{SignalFlags, TaskStruct, TaskStatus};
 
 /// 当前实现接受的 `Timex.modes` 位定义。
 pub const ADJ_OFFSET: u32 = 0x0001;
@@ -108,24 +108,8 @@ pub fn current_realtime_ns() -> i64 {
 }
 
 /// Queue a timer-generated signal and wake a task when it is immediately deliverable.
-pub(crate) fn queue_timer_signal(task: Arc<TaskControlBlock>, signal: SignalFlags) {
-    let should_wake = {
-        let mut inner = task.inner_exclusive_access();
-        inner.pending.insert(signal);
-
-        let deliverable = !inner.blocked.contains(signal)
-            || signal.intersects(SignalFlags::SIGKILL | SignalFlags::SIGSTOP);
-        let should_wake =
-            deliverable && matches!(inner.state, TaskStatus::Blocked | TaskStatus::BlockSaving);
-        if should_wake {
-            inner.signal_interrupted = true;
-        }
-        should_wake
-    };
-
-    if should_wake {
-        wake_up_task(task);
-    }
+pub(crate) fn queue_timer_signal(task: Arc<TaskStruct>, signal: SignalFlags) {
+    task.queue_signal(signal);
 }
 
 /// 检查到期的闹钟，并向相关进程发送 SIGALRM 信号
@@ -136,12 +120,7 @@ pub(crate) fn check_timers() {
 
     for pid in expired_pids {
         if let Some(process) = crate::task::get_process(pid) {
-            let tasks = crate::process::registry::TID2TCB
-                .exclusive_access()
-                .values()
-                .filter(|task| task.gettgid() == process.gettgid())
-                .cloned()
-                .collect::<Vec<_>>();
+            let tasks = crate::process::registry::threads(process.getpid());
             for task in tasks {
                 queue_timer_signal(task, SignalFlags::SIGALRM);
             }

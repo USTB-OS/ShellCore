@@ -49,14 +49,7 @@ fn read_slice(data: &[u8], offset: usize, buf: &mut [u8]) -> usize {
 
 const USIZE_DECIMAL_LEN: usize = core::mem::size_of::<usize>() * 3;
 
-fn get_task(pid: usize) -> Option<Arc<crate::task::TaskStruct>> {
-    let tasks = crate::process::registry::TID2TCB.exclusive_access();
-    tasks
-        .values()
-        .find(|task| task.getpid() == pid && task.gettid() == pid)
-        .or_else(|| tasks.values().find(|task| task.getpid() == pid))
-        .cloned()
-}
+use crate::process::get_process as get_task;
 
 fn pid_name(pid: usize, buf: &mut [u8; USIZE_DECIMAL_LEN]) -> &[u8] {
     let mut value = pid;

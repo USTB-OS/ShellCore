@@ -17,7 +17,7 @@ pub fn sys_getrusage(who: i32, usage_ptr: *mut Rusage) -> isize {
         0
     } else {
         let task = current_task().unwrap();
-        let start_time = task.inner_exclusive_access().start_time as usize;
+        let start_time = task.start_time() as usize;
         get_time_us().saturating_sub(start_time)
     };
     let usage = Rusage {

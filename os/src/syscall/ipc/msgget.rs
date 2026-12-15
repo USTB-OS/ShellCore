@@ -5,8 +5,8 @@ pub fn sys_msgget(key: u32, msgflg: usize) -> isize {
     let (flags, mode) = msgget_flags_from(msgflg);
     let (uid, gid) = {
         let task = current_task().unwrap();
-        let inner = task.inner_exclusive_access();
-        let cred = inner.cred.exclusive_access();
+        let cred = task.cred();
+        let cred = cred.exclusive_access();
         (cred.euid(), cred.egid())
     };
     let ns = current_ipc_namespace();

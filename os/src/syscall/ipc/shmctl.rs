@@ -5,8 +5,8 @@ pub fn sys_shmctl(shmid: u32, cmd: usize, buf: usize) -> isize {
     let mm = current_user_mm();
     let (uid, gid) = {
         let task = current_task().unwrap();
-        let inner = task.inner_exclusive_access();
-        let cred = inner.cred.exclusive_access();
+        let cred = task.cred();
+        let cred = cred.exclusive_access();
         (cred.euid(), cred.egid())
     };
     let ns = current_ipc_namespace();

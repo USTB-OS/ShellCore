@@ -65,15 +65,7 @@ impl Pipe {
 
     fn signal_broken_pipe(&self) {
         let task = crate::task::current_task().unwrap();
-        let mut task_inner = task.inner_exclusive_access();
-        task_inner.pending.insert(SignalFlags::SIGPIPE);
-        let is_unblocked = !task_inner.blocked.contains(SignalFlags::SIGPIPE);
-        drop(task_inner);
-
-        if is_unblocked {
-            wake_up_task(task.clone());
-        }
-
+        task.queue_signal(SignalFlags::SIGPIPE);
     }
 
     fn wake_all(queue: &Mutex<WaitQueue>) {

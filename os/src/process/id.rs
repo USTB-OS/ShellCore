@@ -8,9 +8,9 @@ use crate::id_allocator::RecycleAllocator;
 use crate::mm::{map_kernel_stack, unmap_kernel_stack};
 use crate::sync::MPSafeCell;
 use alloc::vec::Vec;
-use lazy_static::*;
 #[allow(unused)]
 use core::arch::asm;
+use lazy_static::*;
 
 /// Maximum number of unused kernel stacks whose mappings are kept alive.
 ///
@@ -30,7 +30,6 @@ lazy_static! {
 
 /// Abstract structure of PID
 pub struct PidHandle(pub usize);
-pub struct TIdHandle(pub usize, bool);
 
 impl Drop for PidHandle {
     fn drop(&mut self) {
@@ -39,26 +38,9 @@ impl Drop for PidHandle {
     }
 }
 
-impl Drop for TIdHandle {
-    fn drop(&mut self) {
-        //println!("drop tid {}", self.0);
-        if self.1 {
-            PID_ALLOCATOR.exclusive_access().dealloc(self.0);
-        }
-    }
-}
-
 /// Allocate a new PID
 pub fn pid_alloc() -> PidHandle {
     PidHandle(PID_ALLOCATOR.exclusive_access().alloc())
-}
-
-pub fn tid_alloc() -> TIdHandle {
-    TIdHandle(PID_ALLOCATOR.exclusive_access().alloc(), true)
-}
-
-pub fn tid_from_pid(pid: usize) -> TIdHandle {
-    TIdHandle(pid, false)
 }
 
 /// Return (bottom, top) of a kernel stack in kernel space.
@@ -66,7 +48,7 @@ pub fn tid_from_pid(pid: usize) -> TIdHandle {
 pub fn kernel_stack_position(app_id: usize) -> (usize, usize) {
     if app_id >= (LOWRAM_END - LOWRAM_BASE) / KERNEL_STACK_SIZE {
         panic!("Too many processes! app_id {} exceeds limit!", app_id);
-    } 
+    }
     let top = LOWRAM_END - app_id * (KERNEL_STACK_SIZE + PAGE_SIZE);
     let bottom = top - KERNEL_STACK_SIZE;
     (bottom, top)
@@ -89,7 +71,10 @@ pub fn kernel_stack_position(app_id: usize) -> (usize, usize) {
         .checked_sub(KERNEL_STACK_SIZE)
         .expect("kernel stack id exceeds the stack region");
     if bottom < KSTACK_LOWEST {
-        panic!("kernel stack id {} exceeds root entry 511 stack region", app_id);
+        panic!(
+            "kernel stack id {} exceeds root entry 511 stack region",
+            app_id
+        );
     }
     (bottom, top)
 }
@@ -113,7 +98,10 @@ pub fn kstack_alloc() -> KernelStack {
 
     let kstack_id = KSTACK_ALLOCATOR.exclusive_access().alloc();
     let (kstack_bottom, kstack_top) = kernel_stack_position(kstack_id);
-    warn!("kstack_alloc: allocated kernel stack {} with bottom {:#x} and top {:#x}", kstack_id, kstack_bottom, kstack_top);
+    warn!(
+        "kstack_alloc: allocated kernel stack {} with bottom {:#x} and top {:#x}",
+        kstack_id, kstack_bottom, kstack_top
+    );
     map_kernel_stack(kstack_bottom, kstack_top);
     KernelStack(kstack_id)
 }

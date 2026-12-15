@@ -2,7 +2,7 @@ use super::*;
 
 pub fn sys_listen(fd: usize, backlog: i32) -> isize {
     let task = current_task().unwrap();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let inner = files.exclusive_access();
     if fd >= inner.fds.len() || inner.fds[fd].file.is_none() {
         return crate::syscall::errno::Errno::EBADF.as_isize();

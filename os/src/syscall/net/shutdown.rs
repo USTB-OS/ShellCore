@@ -2,7 +2,7 @@ use super::*;
 
 pub fn sys_shutdown(fd: usize, how: i32) -> isize {
     let task = crate::task::current_task().unwrap();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let inner = files.exclusive_access();
     if fd >= inner.fds.len() || inner.fds[fd].file.is_none() {
         return EBADF.as_isize();

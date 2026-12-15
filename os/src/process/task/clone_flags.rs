@@ -1,0 +1,16 @@
+pub(crate) const CSIGNAL: usize = 0xff;
+pub(crate) const CLONE_VM: usize = 0x00000100; // 共享地址空间
+pub(crate) const CLONE_FS: usize = 0x00000200; // 共享 fs_struct（根目录/工作目录）
+pub(crate) const CLONE_FILES: usize = 0x00000400; // 共享文件描述符表
+pub(crate) const CLONE_SIGHAND: usize = 0x00000800; // 共享信号处理函数表
+pub(crate) const CLONE_VFORK: usize = 0x00004000; // 子进程 exec/exit 前挂起父进程
+pub(crate) const CLONE_SETTLS: usize = 0x00080000; // 设置子任务 TLS 指针
+pub(crate) const CLONE_PARENT_SETTID: usize = 0x00100000; // 向父地址空间写入子 TID
+pub(crate) const CLONE_CHILD_CLEARTID: usize = 0x00200000; // 子任务退出时清零 ctid 并 futex 唤醒
+pub(crate) const CLONE_CHILD_SETTID: usize = 0x01000000; // 向子地址空间写入 TID
+pub(crate) const CLONE_THREAD: usize = 0x00010000; // 创建线程（共享 tgid）
+pub(crate) const CLONE_SYSVSEM: usize = 0x00040000; // 共享 System V 信号量（todo）
+pub(crate) const CLONE_PIDFD: usize = 0x00001000;
+pub(crate) const CLONE_NEWNS: usize = 0x00020000; // 创建新的 mount namespace
+pub(crate) const CLONE_DETACHED: usize = 0x00400000; // 历史标志：父进程不关心子进程退出信号（已废弃但仍可能出现）
+pub(crate) const CLONE_CLEAR_SIGHAND: usize = 0x1_0000_0000; // 重置子进程的信号处理函数表（即子进程单独开设 sighand）

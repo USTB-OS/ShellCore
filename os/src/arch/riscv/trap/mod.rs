@@ -95,14 +95,6 @@ pub fn trap_handler() -> ! {
                 cx.x[17], 
                 [cx.x[10], cx.x[11], cx.x[12], cx.x[13], cx.x[14], cx.x[15]],
             );
-            current_task().unwrap().inner_exclusive_access().errno =
-                if result == crate::syscall::errno::Errno::ERESTART.as_isize() {
-                    0
-                } else if result < 0 {
-                    (-result) as i32
-                } else {
-                    0
-                };
             if result < 0 {
                 warn!(
                     "pid[{}] syscall {} returned error code {}",
@@ -137,11 +129,7 @@ pub fn trap_handler() -> ! {
                 if let Some(current) = current_task() {
                     let pid = current.getpid();
                     let current_tid = current.gettid();
-                    let live_tasks = crate::process::registry::TID2TCB
-                        .exclusive_access()
-                        .values()
-                        .filter(|task| task.getpid() == pid)
-                        .count();
+                    let live_tasks = crate::process::registry::threads(pid).len();
                     println!(
                         "[CLONE COUNT] pid={} current_tid={} live_tasks={} clone_children={}",
                         pid,
@@ -174,7 +162,7 @@ pub fn trap_handler() -> ! {
                 let Some(task) = current_task() else {
                     break 'fault;
                 };
-                let Some(mm) = task.inner_exclusive_access().mm.as_ref().cloned() else {
+                let Some(mm) = task.mm() else {
                     current_add_signal(SignalFlags::SIGSEGV);
                     break 'fault;
                 };
@@ -199,7 +187,7 @@ pub fn trap_handler() -> ! {
 
                 // 普通缺页未解决时，再检查 userfaultfd 注册范围。
                 let sp = current_trap_cx().x[2];
-                let files = task.inner_exclusive_access().files.clone();
+                let files = task.files();
                 let files_guard = files.exclusive_access();
                 let fd_table = &files_guard.fds;
                 let mut uffd_handled = false;
@@ -236,7 +224,7 @@ pub fn trap_handler() -> ! {
                     drop(task);
                     suspend_current_and_run_next();
                 } else {
-                    let exe_path = task.inner_exclusive_access().exe_path.clone();
+                    let exe_path = task.exe_path();
                     println!(
                         "[user-fault] pid={} tid={} exe={} cause={:?} pc={:#x} badaddr={:#x} sp={:#x}",
                         task.getpid(),
@@ -262,7 +250,7 @@ pub fn trap_handler() -> ! {
         }
         _ => {
             let task = crate::task::current_task().unwrap();
-            let exe_path = task.inner_exclusive_access().exe_path.clone();
+            let exe_path = task.exe_path();
             println!(
                 "[user-fault] pid={} tid={} exe={} cause={:?} pc={:#x} badaddr={:#x}",
                 task.getpid(),
@@ -308,9 +296,7 @@ pub fn trap_handler() -> ! {
 pub fn current_trap_cx_user_va() -> usize {
     current_task()
         .unwrap()
-        .inner_exclusive_access()
-    .thread
-    .trap_ctx
+        .trap_address()
 }
 
 pub fn trap_cx_va_by_tid(tid: usize) -> usize {
@@ -327,8 +313,7 @@ pub fn trap_return() -> ! {
     handle_signals();
     let term_signal = current_task()
         .unwrap()
-        .inner_exclusive_access()
-        .term_signal;
+        .termination_signal();
     if let Some(signal) = term_signal {
         exit_current_and_run_next(-signal);
     }

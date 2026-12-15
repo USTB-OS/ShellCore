@@ -24,7 +24,7 @@ impl VfsInode for ProcMapsInode {
 
         {
             let task = get_task(self.pid).ok_or(Errno::ESRCH)?;
-            let mm = task.inner_exclusive_access().mm.clone();
+            let mm = task.mm();
             if let Some(mm) = mm {
                 for (range, perm) in mm.mappings() {
                     let r = if perm.contains(MapPermission::R) {

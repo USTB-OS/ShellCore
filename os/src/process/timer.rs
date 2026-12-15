@@ -207,7 +207,7 @@ pub fn check_posix_timers() {
             TID2TCB
                 .exclusive_access()
                 .values()
-                .filter(|task| task.gettgid() == process.gettgid())
+                .filter(|task| task.getpid() == process.getpid())
                 .cloned()
                 .collect::<alloc::vec::Vec<_>>()
         } else {

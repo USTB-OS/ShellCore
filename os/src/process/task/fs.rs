@@ -11,7 +11,6 @@ impl FsStruct {
     pub fn new(root: Arc<Dentry>, pwd: Arc<Dentry>) -> Self {
         Self { root, pwd, umask: 0o022 }
     }
-    pub fn get_root(&self) -> Arc<Dentry> { self.root.clone() }
     pub fn get_pwd(&self) -> Arc<Dentry> { self.pwd.clone() }
     pub fn set_pwd(&mut self, pwd: Arc<Dentry>) { self.pwd = pwd; }
     pub fn umask(&self) -> u32 { self.umask }

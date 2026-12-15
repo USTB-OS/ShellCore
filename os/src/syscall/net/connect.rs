@@ -5,7 +5,7 @@ use super::*;
 pub fn sys_connect(fd: usize, addr: *const u8, addrlen: u32) -> isize {
     let task = current_task().unwrap();
     let mm = current_user_mm();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let inner = files.exclusive_access();
     if fd >= inner.fds.len() || inner.fds[fd].file.is_none() {
         return Errno::EBADF.as_isize();

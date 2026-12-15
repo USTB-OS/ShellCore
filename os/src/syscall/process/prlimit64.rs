@@ -32,7 +32,7 @@ pub fn sys_prlimit64(
         RLIMIT_NOFILE => {
             // 打开的文件数限制
             let task = current_task().unwrap();
-            let signal = task.inner_exclusive_access().signal.clone();
+            let signal = task.signal();
             let mut signal = signal.exclusive_access();
             // 不neng在此调用 recycle_fd()！压缩 fd 表会改变已有 fd 编号，
             // 导致用户态持有的 fd 引用失效（如 lmbench 的 pipe 通信）。
@@ -63,7 +63,7 @@ pub fn sys_prlimit64(
         UL_SETFSIZE => {
             //若old有值则是将当前限制写入用户提供的缓冲区，若new有值则是设置新的限制，即读用户传进来的值。
             let task = current_task().unwrap();
-            let signal = task.inner_exclusive_access().signal.clone();
+            let signal = task.signal();
             let mut signal = signal.exclusive_access();
             let limit = signal.rlimits().fsize;
             if !old_limit.is_null() {
@@ -90,7 +90,7 @@ pub fn sys_prlimit64(
         }
         RLIMIT_DATA | RLIMIT_NPROC | RLIMIT_AS => {
             let task = current_task().unwrap();
-            let signal = task.inner_exclusive_access().signal.clone();
+            let signal = task.signal();
             let mut signal = signal.exclusive_access();
 
             // 匹配对应的资源字段

@@ -9,7 +9,7 @@ fn set_owner_from_current(inode: &dyn super::InodeMetadata) -> Result<(), Errno>
     let Some(task) = current_task() else {
         return Ok(());
     };
-    let cred = task.inner_exclusive_access().cred.clone();
+    let cred = task.cred();
     let (uid, gid) = {
         let c = cred.exclusive_access();
         (c.fsuid(), c.fsgid())

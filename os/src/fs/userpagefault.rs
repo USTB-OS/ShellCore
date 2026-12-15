@@ -2,7 +2,7 @@ use super::{File, PollEvents, PollQueue, Stat};
 use crate::fs::OpenFlags;
 use crate::mm::{pin_user_readable, pin_user_writable, read_user, write_user, UserBuffer};
 use crate::process::scheduler::wait::block_current_and_run_next_if_mp;
-use crate::process::task::TaskControlBlock;
+use crate::process::task::TaskStruct;
 use crate::process::wake_up_task;
 use crate::sync::WaitQueue;
 use crate::syscall::errno::Errno;
@@ -58,7 +58,7 @@ fn fill_uffd_msg_pagefault(buf: UserBuffer, fault_addr: usize) -> usize {
 
 pub struct UserPageFaultInfo {
     //发生缺页的线程
-    pub faulting_task: Mutex<Option<Arc<TaskControlBlock>>>,
+    pub faulting_task: Mutex<Option<Arc<TaskStruct>>>,
     // 缺页地址
     pub faulting_address: Mutex<usize>,
     // 等待缺页事件的线程们（阻塞在 read(uffd) 上的 handler）
@@ -176,7 +176,7 @@ impl File for UserPageFaultInfo {
                     guard.clone()
                 };
                 let faulting_mm = faulting_task
-                    .and_then(|task| task.inner_exclusive_access().mm.clone())
+                    .and_then(|task| task.mm())
                     .ok_or(Errno::EINVAL)?;
 
                 // 1. 为缺页地址建立物理页映射

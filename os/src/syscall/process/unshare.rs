@@ -27,7 +27,7 @@ pub fn sys_unshare(flags: i32) -> isize {
     }
 
     let task = current_task().unwrap();
-    let cred = task.inner_exclusive_access().cred.clone();
+    let cred = task.cred();
     if cred.exclusive_access().euid() != 0 {
         return EPERM.as_isize();
     }

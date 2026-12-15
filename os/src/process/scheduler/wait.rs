@@ -1,6 +1,6 @@
-use crate::process::{TaskContext, TaskControlBlockInner, TaskStatus};
 use crate::process::scheduler::processor::{current_task, schedule};
 use crate::process::scheduler::runqueue::wake_up_task;
+use crate::process::{TaskContext, TaskStatus, TaskStructInner};
 use crate::sync::{MPSafeCell, WaitQueue};
 use spin::Mutex;
 
@@ -8,16 +8,16 @@ pub fn suspend_current_and_run_next() {
     let task = current_task().unwrap();
     let mut task_inner = task.inner_exclusive_access();
     let task_cx_ptr = &mut task_inner.thread.task_ctx as *mut TaskContext;
-    task_inner.state = TaskStatus::Ready;
+    task_inner.sched.state = TaskStatus::Ready;
     drop(task_inner);
     drop(task);
     schedule(task_cx_ptr);
 }
 
 /// 满足条件则阻塞，返回 false 表示未阻塞，返回 true 表示阻塞成功并且已经被唤醒
-pub fn block_current_and_run_next_if_task<F>(should_block: F) -> bool
+pub(in crate::process) fn block_current_and_run_next_if_task<F>(should_block: F) -> bool
 where
-    F: FnOnce(&TaskControlBlockInner) -> bool,
+    F: FnOnce(&TaskStructInner) -> bool,
 {
     let task = current_task().unwrap();
     let task_cx_ptr = {
@@ -26,9 +26,7 @@ where
             return false;
         }
         let ptr = &mut task_inner.thread.task_ctx as *mut TaskContext;
-		task_inner.wake_pending = false;
-		task_inner.wake_source_cpu = None;
-        task_inner.state = TaskStatus::BlockSaving;
+        task_inner.sched.begin_block();
         ptr
     };
     drop(task);
@@ -42,9 +40,7 @@ pub fn block_current_and_run_next(queue: &Mutex<WaitQueue>) {
     let task_cx_ptr = {
         let mut task_inner = task.inner_exclusive_access();
         let ptr = &mut task_inner.thread.task_ctx as *mut TaskContext;
-		task_inner.wake_pending = false;
-		task_inner.wake_source_cpu = None;
-        task_inner.state = TaskStatus::BlockSaving;
+        task_inner.sched.begin_block();
         drop(task_inner);
         let mut guard = queue.lock();
         guard.push_back(task);
@@ -67,9 +63,7 @@ where
     let task_cx_ptr = {
         let mut task_inner = task.inner_exclusive_access();
         let ptr = &mut task_inner.thread.task_ctx as *mut TaskContext;
-		task_inner.wake_pending = false;
-		task_inner.wake_source_cpu = None;
-        task_inner.state = TaskStatus::BlockSaving;
+        task_inner.sched.begin_block();
         ptr
     };
     guard.push_back(task);
@@ -95,9 +89,7 @@ where
     let task_cx_ptr = {
         let mut task_inner = task.inner_exclusive_access();
         let ptr = &mut task_inner.thread.task_ctx as *mut TaskContext;
-		task_inner.wake_pending = false;
-		task_inner.wake_source_cpu = None;
-        task_inner.state = TaskStatus::BlockSaving;
+        task_inner.sched.begin_block();
         ptr
     };
     guard.push_back(task);
@@ -107,39 +99,22 @@ where
 }
 
 pub fn wake_up_one(queue: &Mutex<WaitQueue>) -> bool {
-    'outer: loop {
+    loop {
         let Some(task) = queue.lock().pop_front() else {
             return false;
         };
-        // 在任务锁下处理状态：BlockSaving 挂起唤醒请求（不自旋），
-        // Blocked 直接唤醒，其余视为陈旧条目丢弃并继续找下一个。
-        loop {
-            let mut inner = task.inner_exclusive_access();
-            match inner.state {
-                TaskStatus::BlockSaving => {
-                    // 任务准备阻塞但还没保存好上下文（切换到调度函数），
-                    // 标记为希望唤醒，调度器检查到会将其视作 Ready。
-                    inner.wake_pending = true;
-					inner.wake_source_cpu = Some(crate::get_hart_id());
-                    drop(inner);
-                    return true;
-                }
-                TaskStatus::Blocked => {
-                    drop(inner);
-                    wake_up_task(task);
-                    return true;
-                }
-                _ => {
-                    warn!(
-                        "[wake_up_one] dropping non-blocked queue entry pid={} tid={} state={:?}",
-                        task.getpid(),
-                        task.gettid(),
-                        inner.state,
-                    );
-                    drop(inner);
-                    continue 'outer;
-                }
+        let mut inner = task.inner_exclusive_access();
+        match inner.sched.state {
+            TaskStatus::BlockSaving => {
+                inner.sched.request_wake(crate::get_hart_id());
+                return true;
             }
+            TaskStatus::Blocked => {
+                drop(inner);
+                wake_up_task(task);
+                return true;
+            }
+            _ => continue, // stale entry
         }
     }
 }
@@ -164,11 +139,11 @@ pub(crate) fn wake_up_all_mp(queue: &MPSafeCell<WaitQueue>) -> usize {
         tasks
     };
 
-	let mut count = 0;
-	for task in tasks {
-		if wake_up_task(task) {
-			count += 1;
-		}
+    let mut count = 0;
+    for task in tasks {
+        if wake_up_task(task) {
+            count += 1;
+        }
     }
     count
 }

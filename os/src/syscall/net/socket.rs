@@ -2,7 +2,7 @@ use super::*;
 
 pub fn sys_socket(domain: usize, socket_type: usize, protocol: usize) -> isize {
     let task = current_task().unwrap();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let mut inner = files.exclusive_access();
     // 1. 提取标志位
     let cloexec = (socket_type & 0o2000000) != 0;

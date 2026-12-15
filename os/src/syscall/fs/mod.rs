@@ -2,10 +2,11 @@
 
 mod accessat;
 mod chdir;
+mod chroot;
 mod close;
 mod copy_file_range;
-mod dup;
 mod dup3;
+mod dup;
 mod faccessat2;
 mod fadvise64;
 mod fallocate;
@@ -22,8 +23,10 @@ mod fstat;
 mod fstatat;
 mod fstatfs;
 mod fsync;
+mod ftruncate;
 mod getcwd;
 mod getdents;
+mod ioctl;
 mod linkat;
 mod lseek;
 mod memfd_create;
@@ -37,25 +40,30 @@ mod pwrite64;
 mod read;
 mod readlinkat;
 mod readv;
+mod renameat2;
 mod sendfile;
 mod splice;
 mod statfs;
 mod statx;
 mod symlinkat;
 mod sync;
+mod umask;
 mod umount;
 mod unlinkat;
 mod userfaultfd;
+mod utimensat;
+mod vhangup;
 mod vmsplice;
 mod write;
 mod writev;
 
 pub use accessat::sys_accessat;
 pub use chdir::sys_chdir;
+pub use chroot::sys_chroot;
 pub use close::sys_close;
 pub use copy_file_range::sys_copy_file_range;
-pub use dup::sys_dup;
 pub use dup3::sys_dup3;
+pub use dup::sys_dup;
 pub use faccessat2::sys_faccessat2;
 pub use fadvise64::sys_fadvise64;
 pub use fallocate::sys_fallocate;
@@ -72,8 +80,10 @@ pub use fstat::sys_fstat;
 pub use fstatat::sys_fstatat;
 pub use fstatfs::sys_fstatfs;
 pub use fsync::sys_fsync;
+pub use ftruncate::sys_ftruncate;
 pub use getcwd::sys_getcwd;
 pub use getdents::sys_getdents;
+pub use ioctl::sys_ioctl;
 pub use linkat::sys_linkat;
 pub use lseek::sys_lseek;
 pub use memfd_create::sys_memfd_create;
@@ -87,15 +97,19 @@ pub use pwrite64::sys_pwrite64;
 pub use read::sys_read;
 pub use readlinkat::sys_readlinkat;
 pub use readv::sys_readv;
+pub use renameat2::sys_renameat2;
 pub use sendfile::sys_sendfile;
 pub use splice::sys_splice;
 pub use statfs::sys_statfs;
 pub use statx::sys_statx;
 pub use symlinkat::sys_symlinkat;
 pub use sync::sys_sync;
+pub use umask::sys_umask;
 pub use umount::sys_umount;
 pub use unlinkat::sys_unlinkat;
 pub use userfaultfd::sys_userfaultfd;
+pub use utimensat::sys_utimensat;
+pub use vhangup::sys_vhangup;
 pub use vmsplice::sys_vmsplice;
 pub use write::sys_write;
 pub use writev::sys_writev;
@@ -117,7 +131,9 @@ use crate::process::current_user_mm;
 use crate::process::FdFlags;
 use crate::syscall::OSInode;
 use crate::syscall::TmpfsFileInode;
-use crate::syscall::TIME_CACHE;
+// 记录格式：ino (inode编号) -> (atime_sec, atime_nsec, mtime_sec, mtime_nsec)
+static TIME_CACHE: spin::Mutex<alloc::collections::BTreeMap<u64, (i64, i64, i64, i64)>> = spin::Mutex::new(alloc::collections::BTreeMap::new());
+
 use crate::task::current_task;
 use crate::PAGE_SIZE;
 use alloc::string::ToString;
@@ -179,9 +195,7 @@ fn partial_io(done: usize, err: crate::syscall::errno::Errno) -> isize {
 fn current_files() -> Arc<crate::sync::MPSafeCell<crate::process::FileDescriptorTable>> {
     current_task()
         .unwrap()
-        .inner_exclusive_access()
-        .files
-        .clone()
+        .files()
 }
 
 fn current_nofile_limit() -> usize {
@@ -189,13 +203,13 @@ fn current_nofile_limit() -> usize {
 }
 
 fn current_pwd() -> Arc<Dentry> {
-    let fs = current_task().unwrap().inner_exclusive_access().fs.clone();
+    let fs = current_task().unwrap().fs();
     let pwd = fs.exclusive_access().get_pwd();
     pwd
 }
 
 fn current_umask() -> u32 {
-    let fs = current_task().unwrap().inner_exclusive_access().fs.clone();
+    let fs = current_task().unwrap().fs();
     let mask = fs.exclusive_access().umask();
     mask
 }
@@ -203,9 +217,7 @@ fn current_umask() -> u32 {
 fn current_euid() -> u32 {
     let cred = current_task()
         .unwrap()
-        .inner_exclusive_access()
-        .cred
-        .clone();
+        .cred();
     let euid = cred.exclusive_access().euid();
     euid
 }

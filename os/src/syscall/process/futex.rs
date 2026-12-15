@@ -94,10 +94,7 @@ pub fn sys_futex(
                 );
                 return EINTR.as_isize();
             }
-            {
-                let mut inner = current.inner_exclusive_access();
-                inner.signal_interrupted = false;
-            }
+            crate::process::take_current_signal_interrupted();
             // Resolve the stable queue key after validating the futex word.
             let Some(key) = mm.futex_key(uaddr as usize, private_requested) else {
                 return EFAULT.as_isize();
@@ -112,12 +109,15 @@ pub fn sys_futex(
                 u32::MAX
             };
             let deadline_ns = deadline_us.map(|deadline_us| deadline_us.saturating_mul(1_000));
-            let Some((waiter, queue)) =
-                block_current_on_futex_if(key, wait_bitset, deadline_ns, || {
+            let Some(timed_out) = crate::process::futex::block_current_on_futex_if(
+                key,
+                wait_bitset,
+                deadline_ns,
+                || {
                     rechecked_value = read_user(&mm, uaddr).ok();
                     rechecked_value == Some(val)
-                })
-            else {
+                },
+            ) else {
                 return match rechecked_value {
                     Some(current) => {
                         warn!(
@@ -131,24 +131,6 @@ pub fn sys_futex(
             };
             let current = current_task().unwrap();
             let current_tid = current.gettid();
-            let removed_from_queue = remove_futex_waiter(&waiter);
-            let timed_out = removed_from_queue.is_some();
-
-            if deadline_us.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(current_tid);
-            }
-
-            // A timeout/signal cleanup can remove a waiter from the
-            // FUTEX_REQUEUE destination rather than `queue`.  Retire that
-            // actual queue too; otherwise a last requeued waiter leaves an
-            // unreachable empty entry in the global key map.
-            if let Some(removal) = removed_from_queue {
-                if !Arc::ptr_eq(&removal.queue, &queue) {
-                    retire_futex_wait_queue_if_unused(removal.key, &removal.queue);
-                }
-            }
-            retire_futex_wait_queue_if_unused(key, &queue);
-
             if crate::process::take_current_signal_interrupted() {
                 warn!(
                     "[FUTEX SIGWAKE] tid={} uaddr=0x{:x} return=EINTR",
@@ -157,11 +139,7 @@ pub fn sys_futex(
                 return EINTR.as_isize();
             }
 
-            let (thread_pending, blocked, signal) = {
-                let inner = current.inner_exclusive_access();
-                (inner.pending.flags(), inner.blocked, inner.signal.clone())
-            };
-            let pending_signals = thread_pending | signal.exclusive_access().pending_flags();
+            let (pending_signals, blocked) = current.pending_and_mask();
             let pending = pending_signals.bits() & !blocked.bits();
             let unmaskable =
                 pending_signals.bits() & (SignalFlags::SIGKILL | SignalFlags::SIGSTOP).bits();
@@ -204,23 +182,12 @@ pub fn sys_futex(
             let Some(key) = mm.futex_key(uaddr as usize, private_requested) else {
                 return EFAULT.as_isize();
             };
-            let queue = {
-                let queues = FUTEX_WAIT_QUEUES.lock();
-                queues.get(&key).cloned()
-            };
-
-            let Some(queue) = queue else {
-                return 0;
-            };
-
             let wake_bitset = if cmd == FUTEX_WAKE_BITSET {
                 val3 as u32
             } else {
                 u32::MAX
             };
-            let woken = wake_futex_waiters(&queue, val as usize, wake_bitset);
-            retire_futex_wait_queue_if_unused(key, &queue);
-            woken as isize
+            crate::process::futex::wake(key, val as usize, wake_bitset) as isize
         }
         FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
             // 对 REQUEUE 而言，timeout 参数按 ABI 被复用为有符号的
@@ -246,23 +213,20 @@ pub fn sys_futex(
                 None
             };
 
-            let Some(src_key) = mm.futex_key(uaddr as usize, private_requested)
-            else {
+            let Some(src_key) = mm.futex_key(uaddr as usize, private_requested) else {
                 return EFAULT.as_isize();
             };
-            let Some(dst_key) = mm.futex_key(uaddr2 as usize, private_requested)
-            else {
+            let Some(dst_key) = mm.futex_key(uaddr2 as usize, private_requested) else {
                 return EFAULT.as_isize();
             };
             let requeue_count = requeue_count as usize;
-            let affected =
-                requeue_futex_waiters(src_key, dst_key, val.max(0) as usize, requeue_count, || {
-                    comparison_word.as_ref().map_or(true, |word| *word == val3)
-                });
-            retire_futex_wait_queue_by_key_if_unused(src_key);
-            if requeue_count > 0 {
-                retire_futex_wait_queue_by_key_if_unused(dst_key);
-            }
+            let affected = crate::process::futex::requeue(
+                src_key,
+                dst_key,
+                val.max(0) as usize,
+                requeue_count,
+                || comparison_word.as_ref().map_or(true, |word| *word == val3),
+            );
             match affected {
                 Ok(affected) => affected as isize,
                 Err(()) => EAGAIN.as_isize(),
@@ -286,21 +250,24 @@ pub fn sys_futex(
                 if (target as usize) & (core::mem::align_of::<i32>() - 1) != 0 {
                     continue;
                 }
-                let Some(key) = mm.futex_key(target as usize, private_requested)
-                else {
+                let Some(key) = mm.futex_key(target as usize, private_requested) else {
                     continue;
                 };
-                let queue = {
-                    let queues = FUTEX_WAIT_QUEUES.lock();
-                    queues.get(&key).cloned()
-                };
-                if let Some(queue) = queue {
-                    total_woken += wake_futex_waiters(&queue, count, u32::MAX);
-                    retire_futex_wait_queue_if_unused(key, &queue);
-                }
+                total_woken += crate::process::futex::wake(key, count, u32::MAX);
             }
             total_woken as isize
         }
         _ => ENOSYS.as_isize(),
     }
 }
+
+const FUTEX_WAIT: i32 = 0;
+const FUTEX_WAKE: i32 = 1;
+const FUTEX_REQUEUE: i32 = 3;
+const FUTEX_CMP_REQUEUE: i32 = 4;
+const FUTEX_WAKE_OP: i32 = 5;
+const FUTEX_WAIT_BITSET: i32 = 9;
+const FUTEX_WAKE_BITSET: i32 = 10;
+const FUTEX_PRIVATE_FLAG: i32 = 128;
+const FUTEX_CLOCK_REALTIME: i32 = 256;
+const FUTEX_CMD_MASK: i32 = !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);

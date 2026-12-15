@@ -22,8 +22,8 @@ impl VfsInode for ProcExeSymlinkInode {
         let Some(task) = get_task(self.pid) else {
             return Err(Errno::ESRCH);
         };
-        let inner = task.inner_exclusive_access();
-        let data = inner.exe_path.as_bytes();
+        let path = task.exe_path();
+        let data = path.as_bytes();
         Ok(super::read_slice(data, offset, buf))
     }
 }
@@ -31,7 +31,7 @@ impl VfsInode for ProcExeSymlinkInode {
 impl InodeMetadata for ProcExeSymlinkInode {
     fn get_size(&self) -> usize {
         get_task(self.pid)
-            .map(|task| task.inner_exclusive_access().exe_path.len())
+            .map(|task| task.exe_path().len())
             .unwrap_or_default()
     }
     fn ino(&self) -> u64 {

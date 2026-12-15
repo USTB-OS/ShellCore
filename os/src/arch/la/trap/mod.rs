@@ -112,7 +112,7 @@ pub fn trap_from_kernel() -> ! {
         badi
     );
     if let Some(task) = current_task() {
-        let mm = task.inner_exclusive_access().mm.as_ref().cloned();
+        let mm = task.mm();
         let Some(mm) = mm else {
             error!("[kernel][panic] current task has no user mm");
             loop {}
@@ -249,7 +249,7 @@ fn decode_estat(estat: usize) -> (&'static str, usize, usize, bool) {
 fn is_brk_process() -> bool {
     current_task()
         .map(|task| {
-            let comm = task.inner_exclusive_access().comm;
+            let comm = task.name();
             let len = comm.iter().position(|byte| *byte == 0).unwrap_or(comm.len());
             core::str::from_utf8(&comm[..len])
                 .map(|name| name == BRK_PROCESS_NAME || name.ends_with("/brk"))
@@ -557,15 +557,6 @@ pub fn trap_handler() -> ! {
                 syscall_id,
                 [cx.r[4], cx.r[5], cx.r[6], cx.r[7], cx.r[8], cx.r[9]]
             );
-            current_task().unwrap().inner_exclusive_access().errno = if result < 0 {
-                if result == crate::syscall::errno::Errno::ERESTART.as_isize() {
-                    0
-                } else {
-                    (-result) as i32
-                }
-            } else {
-                0
-            };
             // cx is changed during sys_exec, so we have to call it again
             cx = current_trap_cx();
             if result == crate::syscall::errno::Errno::ERESTART.as_isize() {
@@ -627,7 +618,7 @@ pub fn trap_handler() -> ! {
                 let Some(task) = current_task() else {
                     break 'fault;
                 };
-                let Some(mm) = task.inner_exclusive_access().mm.as_ref().cloned() else {
+                let Some(mm) = task.mm() else {
                     error!("[kernel] user fault without mm: pid={}, tid={}", task.getpid(), task.gettid());
                     exit_current_and_run_next(-11);
                     panic!("unreachable: exited task without mm");
@@ -688,8 +679,7 @@ pub fn trap_return() -> ! {
     handle_signals();
     let term_signal = current_task()
         .unwrap()
-        .inner_exclusive_access()
-        .term_signal;
+        .termination_signal();
     if let Some(signal) = term_signal {
         exit_current_and_run_next(-signal);
     }
@@ -737,7 +727,7 @@ pub fn trap_return() -> ! {
 pub use context::TrapContext;
 
 pub fn current_trap_cx_user_va() -> usize {
-    current_task().unwrap().inner_exclusive_access().kernel_stack.get_top() - KERNEL_STACK_SIZE
+    current_task().unwrap().kernel_stack_top() - KERNEL_STACK_SIZE
 }
 
 pub fn trap_cx_va_by_kernel_stack(kernel_stack: &KernelStack) -> usize {

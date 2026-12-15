@@ -30,8 +30,8 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
     // 权限检查
     let (uid, gid) = {
         let task = current_task().unwrap();
-        let inner = task.inner_exclusive_access();
-        let cred = inner.cred.exclusive_access();
+        let cred = task.cred();
+        let cred = cred.exclusive_access();
         (cred.euid(), cred.egid())
     };
     let is_readonly = (shmflg & SHM_RDONLY) != 0;

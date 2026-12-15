@@ -412,7 +412,7 @@ fn set_log_buf(mm: &MemorySet, ptr: u64, len: u32, message: &[u8]) -> Result<(),
 
 fn install_bpf_fd(file: Arc<dyn File>) -> Result<isize, Errno> {
     let task = current_task().unwrap();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let mut files = files.exclusive_access();
     let fd = files.alloc_fd(task.nofile_limit()).ok_or(Errno::EMFILE)?;
     files.set_fd(fd, file, FdFlags::empty(), 0);
@@ -451,7 +451,7 @@ impl Deref for BpfProgHandle {
 
 fn get_bpf_map(fd: usize) -> Result<BpfMapHandle, Errno> {
     let task = current_task().unwrap();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let files = files.exclusive_access();
     if fd >= files.fds.len() {
         return Err(Errno::EBADF);
@@ -467,7 +467,7 @@ fn get_bpf_map(fd: usize) -> Result<BpfMapHandle, Errno> {
 
 fn get_bpf_prog(fd: usize) -> Result<BpfProgHandle, Errno> {
     let task = current_task().unwrap();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let files = files.exclusive_access();
     if fd >= files.fds.len() {
         return Err(Errno::EBADF);

@@ -44,7 +44,7 @@ pub fn sys_mmap(start: usize, len: usize, port: i32, flags: i32, fd: i32, off: u
             return Errno::EBADF.as_isize();
         }
         let task = current_task().unwrap();
-        let files = task.inner_exclusive_access().files.clone();
+        let files = task.files();
         let files = files.exclusive_access();
         let fd_usize = fd as usize;
 
@@ -110,8 +110,7 @@ pub fn sys_mmap(start: usize, len: usize, port: i32, flags: i32, fd: i32, off: u
     // 但是当前内核没有真正的swap，所以也不需要阻止换出（所有页都在内存中）
     if mmap_flags.contains(mmap::MMapFlags::MAP_LOCKED) {
         let task = current_task().unwrap();
-        let mut inner = task.inner_exclusive_access();
-        inner.locked_bytes = inner.locked_bytes.saturating_add(len);
+        task.add_locked_bytes(len);
     }
 
     ret as isize

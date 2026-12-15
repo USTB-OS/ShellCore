@@ -28,7 +28,7 @@ pub fn sys_setsockopt(
     const SO_RCVTIMEO: usize = 20; // 接收超时常量
     let task = crate::task::current_task().unwrap();
     let mm = current_user_mm();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let inner = files.exclusive_access();
 
     // 1. 检查 fd 是否合法

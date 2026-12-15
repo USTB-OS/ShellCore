@@ -28,7 +28,7 @@ impl PermStat {
     /// 获取当前用户对目标文件的权限集合
     pub fn current_perm_set(&self) -> PermSet {
         let task = current_task().unwrap();
-        let cred = task.inner_exclusive_access().cred.clone();
+        let cred = task.cred();
         let (uid, gid) = {
             let cred = cred.exclusive_access();
             (cred.fsuid(), cred.fsgid())

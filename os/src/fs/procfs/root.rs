@@ -14,13 +14,7 @@ use crate::syscall::fs::Statfs;
 use alloc::{collections::BTreeMap, string::String, sync::Arc};
 
 fn list_process_ids() -> alloc::vec::Vec<usize> {
-    let mut pids = crate::process::registry::TID2TCB
-        .exclusive_access()
-        .values()
-        .map(|task| task.getpid())
-        .collect::<alloc::vec::Vec<_>>();
-    pids.sort_unstable();
-    pids.dedup();
+    let mut pids = crate::process::list_pids();
     // Directory names are sorted lexicographically, not numerically.  Keep
     // only PID values in the snapshot and compare their decimal names using
     // stack storage rather than allocating one String per PID.

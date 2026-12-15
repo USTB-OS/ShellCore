@@ -7,8 +7,8 @@ pub fn sys_msgsnd(msqid: usize, msgp: usize, msgsz: usize, msgflg: usize) -> isi
     let pid = task.getpid();
     let mm = current_user_mm();
     let (uid, gid) = {
-        let inner = task.inner_exclusive_access();
-        let cred = inner.cred.exclusive_access();
+        let cred = task.cred();
+        let cred = cred.exclusive_access();
         (cred.euid(), cred.egid())
     };
     let _flags = MsgFlags::from_bits_truncate(msgflg);

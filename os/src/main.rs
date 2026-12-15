@@ -47,6 +47,7 @@ mod id_allocator;
 pub mod ipc;
 pub mod mm;
 pub mod net;
+pub mod errno;
 pub mod process;
 pub mod sync;
 pub mod syscall;

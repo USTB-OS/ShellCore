@@ -93,6 +93,15 @@ static CTID_FORK_DELAY: TestTimeSpec = TestTimeSpec {
 #[cfg(target_arch = "riscv64")]
 global_asm!(
     ".section .text\n",
+    ".global clone_exit_group\n",
+    "clone_exit_group:\n",
+    "    li a7, 220\n",
+    "    ecall\n",
+    "    bnez a0, 1f\n",
+    "    li a0, 43\n",
+    "    li a7, 94\n",
+    "    ecall\n",
+    "1:  ret\n",
     ".global ctid_clone_child_exit\n",
     ".type ctid_clone_child_exit,@function\n",
     "ctid_clone_child_exit:\n",
@@ -144,6 +153,7 @@ global_asm!(
 
 #[cfg(target_arch = "riscv64")]
 extern "C" {
+    fn clone_exit_group(flags: usize, stack: usize) -> isize;
     fn ctid_clone_child_exit(
         flags: usize,
         stack: usize,
@@ -365,6 +375,23 @@ fn main() -> i32 {
         );
         return 1;
     }
+    // A non-leader exits the whole group. The parent must see its status
+    // exactly once, even if the leader exits later due to SIGKILL.
+    let group = fork();
+    if group == 0 {
+        let flags = THREAD_CLONE_FLAGS & !(CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID);
+        if unsafe { clone_exit_group(flags, thread_stack_top()) } < 0 {
+            exit(1);
+        }
+        loop {
+            user_lib::yield_();
+        }
+    }
+    if group < 0 || waitpid(group as usize, &mut status) != group || status != 43 << 8 {
+        println!("EXIT_GROUP_REGRESSION failed status={}", status);
+        return 1;
+    }
+    println!("EXIT_GROUP_REGRESSION pass");
     println!("CTID_REGRESSION pass");
     0
 }

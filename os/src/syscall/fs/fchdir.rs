@@ -21,7 +21,7 @@ pub fn sys_fchdir(fd: usize) -> isize {
     }
 
     let task = current_task().unwrap();
-    let fs = task.inner_exclusive_access().fs.clone();
+    let fs = task.fs();
     fs.exclusive_access().set_pwd(dentry);
     0
 }

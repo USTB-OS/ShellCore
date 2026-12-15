@@ -52,18 +52,7 @@ impl<K: Ord + Copy, V> RbRootCached<K, V> {
 		}
 	}
 
-	/// 判断红黑树中是否没有有效节点。
-	pub(crate) fn is_empty(&self) -> bool {
-		self.len == 0
-	}
 
-	/// 以 O(1) 时间返回最左节点保存的值。
-	pub(crate) fn first(&self) -> Option<&V> {
-		self.leftmost
-			.and_then(|index| self.nodes.get(index))
-			.and_then(|slot| slot.as_ref())
-			.map(|node| &node.value)
-	}
 
 	/// 以 O(1) 时间返回最左节点的排序键。
 	pub(crate) fn first_key(&self) -> Option<K> {
@@ -415,14 +404,4 @@ impl<K: Ord + Copy, V> RbRootCached<K, V> {
 		self.remove(key)
 	}
 
-	/// 移除第一个满足条件的节点。
-	pub(crate) fn remove_where<F>(&mut self, mut predicate: F) -> Option<V>
-	where
-		F: FnMut(&V) -> bool,
-	{
-		let key = self.nodes.iter().filter_map(|slot| slot.as_ref())
-			.find(|node| predicate(&node.value))
-			.map(|node| node.key)?;
-		self.remove(key)
-	}
 }

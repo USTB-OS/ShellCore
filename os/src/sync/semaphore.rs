@@ -43,17 +43,17 @@ impl<T> Semaphore<T> {
 }
 
 pub struct WaitQueue {
-    queue: VecDeque<Arc<TaskControlBlock>>,
+    queue: VecDeque<Arc<TaskStruct>>,
 }
 
 impl WaitQueue {
     pub fn new() -> Self {
         Self { queue: VecDeque::new() }
     }
-    pub fn push_back(&mut self, task: Arc<TaskControlBlock>) {
+    pub fn push_back(&mut self, task: Arc<TaskStruct>) {
         self.queue.push_back(task);
     }
-    pub fn pop_front(&mut self) -> Option<Arc<TaskControlBlock>> {
+    pub fn pop_front(&mut self) -> Option<Arc<TaskStruct>> {
         self.queue.pop_front()
     }
     pub fn is_empty(&self) -> bool {
@@ -63,7 +63,7 @@ impl WaitQueue {
         self.queue.retain(|task| task.gettid() != tid);
         
     }
-    pub fn front(&self) -> Option<Arc<TaskControlBlock>> {
+    pub fn front(&self) -> Option<Arc<TaskStruct>> {
         self.queue.front().cloned()
     }
     /// 获取当前队列中等待的任务数量

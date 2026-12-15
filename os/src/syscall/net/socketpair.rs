@@ -10,7 +10,7 @@ pub fn sys_socketpair(domain: usize, socket_type: usize, protocol: usize, sv: *m
 
     let task = current_task().unwrap();
     let mm = current_user_mm();
-    let files = task.inner_exclusive_access().files.clone();
+    let files = task.files();
     let mut inner = files.exclusive_access();
 
     if domain != AF_UNIX {

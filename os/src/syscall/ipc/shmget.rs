@@ -9,8 +9,8 @@ pub fn sys_shmget(key: i32, size: usize, flags: i32) -> isize {
 
     let (uid, gid) = {
         let task = current_task().unwrap();
-        let inner = task.inner_exclusive_access();
-        let cred = inner.cred.exclusive_access();
+        let cred = task.cred();
+        let cred = cred.exclusive_access();
         (cred.euid(), cred.egid())
     };
 

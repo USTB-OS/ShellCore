@@ -71,33 +71,32 @@ pub fn set_termios(t: ConsoleTermios) {
 /// 向 TTY 前台进程组发送中断信号（Ctrl-C / Ctrl-\）。
 /// 优先使用 ioctl(TIOCSPGRP) 设置的前台进程组；未设置时退化为当前读终端进程的进程组。
 pub fn tty_send_sigint() {
-    use crate::process::registry::TID2TCB;
-    use crate::process::{wake_up_task, SignalFlags, TaskControlBlock};
+    use crate::process::{wake_up_task, SignalFlags, TaskStruct};
     use alloc::collections::BTreeMap;
     use alloc::sync::Arc;
 
-    let fg = crate::syscall::process::tty_foreground_pgrp();
+    let fg = tty_foreground_pgrp();
     let fallback_pgid = LAST_STDIN_READER_PGRP.load(Ordering::Relaxed);
     let target_pgid = if fg == 0 { fallback_pgid } else { fg as usize };
     if target_pgid == 0 {
         return;
     }
 
-    let tasks: alloc::vec::Vec<Arc<TaskControlBlock>> =
-        TID2TCB.exclusive_access().values().cloned().collect();
-    let mut targets = BTreeMap::<usize, Arc<TaskControlBlock>>::new();
+    let tasks: alloc::vec::Vec<Arc<TaskStruct>> =
+        crate::process::registry::tasks();
+    let mut targets = BTreeMap::<usize, Arc<TaskStruct>>::new();
     for task in &tasks {
-        if task.inner_exclusive_access().pgid == target_pgid {
+        if task.pgid() == target_pgid {
             targets
-                .entry(task.gettgid())
+                .entry(task.getpid())
                 .or_insert_with(|| task.clone());
         }
     }
 
     for (tgid, proc) in targets {
-        let sig = proc.inner_exclusive_access().signal.clone();
+        let sig = proc.signal();
         sig.exclusive_access().insert_pending(SignalFlags::SIGINT);
-        for task in tasks.iter().filter(|task| task.gettgid() == tgid) {
+        for task in tasks.iter().filter(|task| task.getpid() == tgid) {
             wake_up_task(task.clone());
         }
     }
@@ -106,7 +105,7 @@ pub fn tty_send_sigint() {
 /// 记录当前正在读终端的用户进程组，供 Ctrl-C 回退使用
 pub fn note_stdin_reader() {
     if let Some(task) = crate::process::current_task() {
-        let pgid = task.inner_exclusive_access().pgid;
+        let pgid = task.pgid();
         LAST_STDIN_READER_PGRP.store(pgid, Ordering::Relaxed);
     }
 }
@@ -248,4 +247,18 @@ macro_rules! println {
         #[cfg(board = "2k1000")]
         $crate::console::print(format_args!(concat!($fmt, "\r\n") $(, $($arg)+)?));
     }
+}
+
+/// TTY 前台进程组 ID（用于 TIOCGPGRP / TIOCSPGRP）
+/// 初始值为 0，表示尚未设置
+static TTY_FOREGROUND_PGRP: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
+/// 读取 TTY 前台进程组（0 表示尚未设置）
+pub fn tty_foreground_pgrp() -> i32 {
+    TTY_FOREGROUND_PGRP.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// 设置 TTY 前台进程组
+pub fn set_tty_foreground_pgrp(pgid: i32) {
+    TTY_FOREGROUND_PGRP.store(pgid, core::sync::atomic::Ordering::Relaxed);
 }

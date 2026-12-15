@@ -236,27 +236,46 @@ const SYSCALL_FCHDIR: usize = 50;
 const SYSCALL_FADVISE64: usize = 223;
 pub mod bpf;
 pub mod fs;
-pub mod errno;
-pub(crate) mod process;
+pub use crate::errno;
+mod process;
 mod prctl;
 mod mm;
 mod net;
 mod ipc;
+mod time;
+mod poll;
+mod signal;
+mod sched;
+mod cred;
+mod system;
 
-use ipc::*;
 use bpf::*;
 use fs::*;
+use ipc::*;
+use time::*;
+use poll::*;
+use signal::*;
+use sched::*;
+use cred::*;
+use system::*;
 use process::*;
 use prctl::*;
 use mm::*;
+use net::*;
 
+use crate::mm::{pin_user_writable, read_user, read_user_string, write_user, UserCStringError};
+use crate::process::{
+    current_task, current_user_mm, exit_current_and_run_next, get_process, list_pids,
+    suspend_current_and_run_next, tid2task, FdFlags, FileDescriptor, ITimerSpec,
+    KernelSigEvent, SignalAction, SignalFlags, TaskStruct, MAX_SIG,
+};
+use crate::{get_hart_id, PAGE_SIZE};
+use crate::errno::{Errno, Errno::*};
+use crate::fs::*;
+use crate::timer::*;
+use alloc::{string::{String, ToString}, sync::Arc, vec::Vec};
+use crate::process::signal::{SigInfo, SigSet};
 use crate::net::MsgHdr;
-
-use crate::get_hart_id;
-
-use crate::syscall::net::*;
-
-use crate::{fs::Stat, task::{SignalAction, current_task}};
 
 // 默认上限沿用原用户字符串读取接口。路径和 exec 参数可指定更小的限制。
 const USER_STRING_MAX_LEN: usize = 128 * 1024;
@@ -490,7 +509,7 @@ pub fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_MLOCK => sys_mlock(args[0], args[1]),
         _ => {
             if let Some(task) = current_task() {
-                let comm = task.inner_exclusive_access().comm;
+                let comm = task.name();
                 let end = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
                 let comm = core::str::from_utf8(&comm[..end]).unwrap_or("?");
                 println!(

@@ -7,8 +7,8 @@ pub fn sys_msgrcv(msqid: usize, msgp: usize, msgsz: usize, msgtyp: isize, msgflg
     let pid = task.getpid();
     let mm = current_user_mm();
     let (uid, gid) = {
-        let inner = task.inner_exclusive_access();
-        let cred = inner.cred.exclusive_access();
+        let cred = task.cred();
+        let cred = cred.exclusive_access();
         (cred.euid(), cred.egid())
     };
     let flags = MsgFlags::from_bits_truncate(msgflg);

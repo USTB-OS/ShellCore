@@ -8,7 +8,7 @@ pub use prctl::sys_prctl;
 
 use crate::{mm::read_user_string, process};
 use crate::mm::write_user;
-use super::process::*;
+use crate::{errno::Errno,process::{current_task,current_user_mm}};
 use super::errno::Errno::*;
 
 // 进程名

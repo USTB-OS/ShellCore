@@ -99,8 +99,5 @@ impl Default for IPCNamespace {
 use crate::process::current_task;
 pub fn current_ipc_namespace() -> Arc<Mutex<IPCNamespace>> {
     let task = current_task().unwrap();
-    let task_inner = task.inner_exclusive_access();
-    let ns_proxy = &task_inner.nsproxy;
-    let ipc_ns = ns_proxy.ipc_namespace();
-    ipc_ns
+    task.nsproxy().ipc_namespace()
 }

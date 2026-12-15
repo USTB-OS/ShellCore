@@ -145,7 +145,7 @@ pub fn sys_recvfrom(
     let Ok(user_buf) = crate::mm::pin_user_writable(&mm, buf, len) else {
         return Errno::EFAULT.as_isize();
     };
-    let read_len = file.read(user_buf);
+    let read_len = match file.read(user_buf, is_nonblocking) { Ok(n) => n, Err(err) => return err.as_isize() };
     if file.as_any().downcast_ref::<TcpSocket>().is_some() {
         warn!(
             "[net/recv] pid={} fd={} requested={} received={}",

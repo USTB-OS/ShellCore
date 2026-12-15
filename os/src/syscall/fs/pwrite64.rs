@@ -15,6 +15,9 @@ pub fn sys_pwrite64(fd: usize, buf: *const u8, count: usize, offset: usize) -> i
         if !file.writable() {
             return EBADF.as_isize();
         }
+        if (offset as isize) < 0 {
+            return EINVAL.as_isize();
+        }
         trace!(
             "kernel:pid[{}] sys_pwrite64: fd={}, count={}, offset={}",
             task.getpid(),
@@ -25,7 +28,8 @@ pub fn sys_pwrite64(fd: usize, buf: *const u8, count: usize, offset: usize) -> i
         let Ok(user_buffer) = crate::mm::pin_user_readable(&mm, buf, count) else {
             return EFAULT.as_isize();
         };
-        file.write_at(offset, user_buffer) as isize
+        file.write_at(offset, user_buffer)
+            .map_or_else(|err| err.as_isize(), |n| n as isize)
     } else {
         EBADF.as_isize()
     }

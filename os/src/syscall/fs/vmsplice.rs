@@ -54,80 +54,41 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
         return EBADF.as_isize();
     }
     if file.writable() {
-        let nonblock =
-            (flags & SPLICE_F_NONBLOCK) != 0 || (fd_status & (O_NONBLOCK | O_NDELAY)) != 0;
         let mut total_written = 0usize;
 
         for i in 0..iovcnt {
-            let iov_addr = iov as usize + i * core::mem::size_of::<IoVec>();
+            let Some(iov_addr) = (iov as usize).checked_add(i * core::mem::size_of::<IoVec>())
+            else {
+                return partial_io(total_written, EFAULT);
+            };
             let iovec: IoVec = match read_user(&mm, iov_addr as *const IoVec) {
                 Ok(io) => io,
                 Err(_) => {
-                    return if total_written == 0 {
-                        EFAULT.as_isize()
-                    } else {
-                        total_written as isize
-                    };
+                    return partial_io(total_written, EFAULT);
                 }
             };
             if iovec.len == 0 {
                 continue;
             }
             if iovec.len > IOV_BUF_MAX {
-                return if total_written == 0 {
-                    EINVAL.as_isize()
-                } else {
-                    total_written as isize
-                };
+                return partial_io(total_written, EINVAL);
             }
 
-            let Ok(user_buffer) = pin_user_readable(&mm, iovec.base as *const u8, iovec.len)
-            else {
-                return if total_written == 0 {
-                    EFAULT.as_isize()
-                } else {
-                    total_written as isize
-                };
+            let Ok(user_buffer) = pin_user_readable(&mm, iovec.base as *const u8, iovec.len) else {
+                return partial_io(total_written, EFAULT);
             };
-            if nonblock && !file.ready_to_write() {
-                return if total_written == 0 {
-                    EAGAIN.as_isize()
-                } else {
-                    total_written as isize
-                };
-            }
             if user_buffer.len() == 0 {
-                return if total_written == 0 {
-                    EFAULT.as_isize()
-                } else {
-                    total_written as isize
-                };
+                return partial_io(total_written, EFAULT);
             }
 
             // Always perform a one-shot nonblocking write to avoid self-deadlock
             // when producer and consumer progress happen in the same userspace loop.
-            let written = match file.write_nonblock(user_buffer) {
+            let written = match file.write(user_buffer, true) {
                 Ok(n) => n,
-                Err(err) => {
-                    if !nonblock && err.as_isize() == EAGAIN.as_isize() {
-                        break;
-                    }
-                    return if total_written == 0 {
-                        err.as_isize()
-                    } else {
-                        total_written as isize
-                    };
-                }
+                Err(err) => return partial_io(total_written, err),
             };
 
             if written == 0 {
-                if let Some(err) = file.check_write_error() {
-                    return if total_written == 0 {
-                        err.as_isize()
-                    } else {
-                        total_written as isize
-                    };
-                }
                 break;
             }
 
@@ -140,12 +101,15 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
     } else {
         if let Ok(iov) = read_user(&mm, iov as *const IoVec) {
             let len = iov.len;
-            let Ok(user_buffer) =
-                crate::mm::pin_user_writable(&mm, iov.base as *mut u8, len)
+            let Ok(user_buffer) = crate::mm::pin_user_writable(&mm, iov.base as *mut u8, len)
             else {
                 return EFAULT.as_isize();
             };
-            file.read(user_buffer) as isize
+            file.read(
+                user_buffer,
+                (flags & SPLICE_F_NONBLOCK != 0) || (fd_status & (O_NONBLOCK | O_NDELAY) != 0),
+            )
+            .map_or_else(|err| err.as_isize(), |n| n as isize)
         } else {
             EFAULT.as_isize()
         }

@@ -60,9 +60,7 @@ pub struct UserPageFaultInfo {
     pub block: bool,
 }
 impl File for UserPageFaultInfo {
-    fn info_type(&self) {
-        println!("userpagefault");
-    }
+
     /// the file readable?
     fn readable(&self) -> bool {
         true
@@ -72,26 +70,27 @@ impl File for UserPageFaultInfo {
         false
     }
     /// read from the file to buf, return the number of bytes read
-    fn read(&self, buf: UserBuffer) -> usize {
-        // 阻塞直到有缺页事件
-        block_current_and_run_next_if(
-            &self.read_waiters, 
-            || !self.faulting_task.lock().is_some()
-        );
+    fn read(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+        if buf.len() < UFFD_MSG_SIZE {
+            return Err(Errno::EINVAL);
+        }
+        while !self.ready_to_read() {
+            if nonblock {
+                return Err(Errno::EAGAIN);
+            }
+            if crate::process::check_pending_signal() {
+                return Err(Errno::EINTR);
+            }
+            if block_current_and_run_next_if(&self.read_waiters, || !self.ready_to_read()) {
+                self.read_waiters.lock().remove_by_tid(crate::task::current_task().unwrap().gettid());
+            }
+        }
         // 缺页已发生：读取 faulting_address，构造 uffd_msg 写入用户缓冲区
         let fault_addr = *self.faulting_address.lock();
-        fill_uffd_msg_pagefault(buf, fault_addr)
+        Ok(fill_uffd_msg_pagefault(buf, fault_addr))
     }
-    /// write to the file from buf, return the number of bytes written
-    fn pread(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
-    fn write(&self, _buf: UserBuffer) -> usize { 0 }
-    fn write_nonblock(&self, buf: UserBuffer) -> Result<usize, Errno> {
-        Ok(self.write(buf))
-    }
-    /// read from the file to buf at a given offset, return the number of bytes read
-    fn raw_read_at(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
-    /// write to the file from buf at a given offset, return the number of bytes written
-    fn raw_write_at(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
+    fn write(&self, _buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> { Err(Errno::EBADF) }
+
     /// 获取文件权限信息
     fn get_perm(&self) -> PermStat{
         PermStat {
@@ -144,9 +143,7 @@ impl File for UserPageFaultInfo {
     fn ready_to_write(&self) -> bool {
         self.writable()
     }
-    fn check_write_error(&self) -> Option<Errno> {
-        None
-    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

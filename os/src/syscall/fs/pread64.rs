@@ -14,6 +14,9 @@ pub fn sys_pread64(fd: usize, buf: *mut u8, count: usize, offset: usize) -> isiz
         if !file.readable() {
             return EBADF.as_isize();
         }
+        if (offset as isize) < 0 {
+            return EINVAL.as_isize();
+        }
         trace!(
             "kernel:pid[{}] sys_pread64: fd={}, count={}, offset={}",
             task.getpid(),
@@ -24,7 +27,8 @@ pub fn sys_pread64(fd: usize, buf: *mut u8, count: usize, offset: usize) -> isiz
         let Ok(user_buffer) = crate::mm::pin_user_writable(&mm, buf, count) else {
             return EFAULT.as_isize();
         };
-        file.pread(offset, user_buffer) as isize
+        file.read_at(offset, user_buffer)
+            .map_or_else(|err| err.as_isize(), |n| n as isize)
     } else {
         EBADF.as_isize()
     }

@@ -71,7 +71,9 @@ fn read_exec_prefix(file: &dyn File, limit: usize) -> Vec<u8> {
     let mut data = vec![0; size.min(limit)];
     let mut offset = 0;
     while offset < data.len() {
-        let read = file.read_kernel_at(offset, &mut data[offset..]);
+        let Ok(read) = file.read_kernel_at(offset, &mut data[offset..]) else {
+            break;
+        };
         if read == 0 || read > data.len() - offset {
             break;
         }

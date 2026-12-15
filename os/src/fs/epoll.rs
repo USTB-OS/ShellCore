@@ -1,3 +1,4 @@
+use crate::syscall::errno::Errno;
 use crate::fs::{File, Stat, Dentry};
 use crate::mm::UserBuffer;
 use crate::auth::{PermSet, PermStat, FileMode};
@@ -53,14 +54,9 @@ impl EpollFile {
 }
 
 impl File for EpollFile {
-    fn info_type(&self) { println!("epoll"); }
+
     fn readable(&self) -> bool { true }
     fn writable(&self) -> bool { false }
-    fn read(&self, _buf: UserBuffer) -> usize { 0 }
-    fn pread(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
-    fn write(&self, _buf: UserBuffer) -> usize { 0 }
-    fn raw_read_at(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
     fn get_stat(&self) -> Stat {
         // 匿名 Inode 的标准返回
         Stat {
@@ -88,6 +84,23 @@ pub struct EventFile {
 }
 
 impl EventFile {
+    fn wait_for_count(&self, nonblock: bool, blocked: impl FnOnce(u64) -> bool) -> Result<(), Errno> {
+        if nonblock {
+            return Err(Errno::EAGAIN);
+        }
+        if crate::process::check_pending_signal() {
+            return Err(Errno::EINTR);
+        }
+        if crate::process::scheduler::wait::block_current_and_run_next_if_mp(
+            &self.poll_waiters,
+            || blocked(*self.count.lock()),
+        ) {
+            let tid = crate::task::current_task().unwrap().gettid();
+            self.poll_waiters.exclusive_access().remove_by_tid(tid);
+        }
+        Ok(())
+    }
+
     pub fn new(initval: u32) -> Self {
         Self {
             count: Mutex::new(initval as u64),
@@ -97,53 +110,58 @@ impl EventFile {
 }
 
 impl File for EventFile {
-    fn info_type(&self) { println!("eventfd"); }
-    fn readable(&self) -> bool { *self.count.lock() > 0 }
+
+    fn readable(&self) -> bool { true }
+    fn ready_to_read(&self) -> bool { *self.count.lock() > 0 }
     fn writable(&self) -> bool { true }
-    fn read(&self, buf: UserBuffer) -> usize {
-        // 睡眠等待至 eventfd 计数非零，然后取走整个计数
+    fn ready_to_write(&self) -> bool {
+        *self.count.lock() < u64::MAX - 1
+    }
+
+    fn read(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+        if buf.len() < 8 {
+            return Err(Errno::EINVAL);
+        }
         let value = loop {
-            let mut cnt = 0;
             let mut count = self.count.lock();
-            if *count == 0 {
-                drop(count);
-                if cnt % 1000 == 0 {
-                    println!("eventfd: read blocked, loop count={}", cnt);
-                }
-                crate::process::suspend_current_and_run_next();
-                cnt += 1;
-                continue;
+            if *count != 0 {
+                break core::mem::take(&mut *count);
             }
-            let value = *count;
-            *count = 0;
-            break value;
+            drop(count);
+            self.wait_for_count(nonblock, |n| n == 0)?;
         };
-        let mut iter = buf.into_iter();
-        for i in 0..8 {
-            match iter.next() {
-                Some(b) => unsafe { *b = ((value >> (8 * i)) & 0xff) as u8 },
-                None => return i,
-            }
-        }
-        8
-    }
-    fn write(&self, buf: UserBuffer) -> usize {
-        let mut iter = buf.into_iter();
-        let mut value: u64 = 0;
-        for i in 0..8 {
-            match iter.next() {
-                Some(b) => value |= (unsafe { *b } as u64) << (8 * i),
-                None => return 0,
-            }
-        }
-        let mut count = self.count.lock();
-        *count = count.saturating_add(value);
-        drop(count);
         wake_up_all_mp(&self.poll_waiters);
-        8
+        for (dst, byte) in buf.into_iter().zip(value.to_ne_bytes()) {
+            unsafe { *dst = byte };
+        }
+        Ok(8)
     }
-    fn raw_read_at(&self, _offset: usize, buf: UserBuffer) -> usize { self.read(buf) }
-    fn raw_write_at(&self, _offset: usize, buf: UserBuffer) -> usize { self.write(buf) }
+
+    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+        if buf.len() < 8 {
+            return Err(Errno::EINVAL);
+        }
+        let mut bytes = [0u8; 8];
+        for (dst, src) in bytes.iter_mut().zip(buf.into_iter()) {
+            *dst = unsafe { *src };
+        }
+        let value = u64::from_ne_bytes(bytes);
+        if value == u64::MAX {
+            return Err(Errno::EINVAL);
+        }
+        let limit = u64::MAX - 1 - value;
+        loop {
+            let mut count = self.count.lock();
+            if *count <= limit {
+                *count += value;
+                break;
+            }
+            drop(count);
+            self.wait_for_count(nonblock, |n| n > limit)?;
+        }
+        wake_up_all_mp(&self.poll_waiters);
+        Ok(8)
+    }
     fn get_stat(&self) -> Stat {
         Stat {
             dev: 0, ino: 0, mode: 0, nlink: 1, uid: 0, gid: 0, rdev: 0, __pad: 0,
@@ -160,8 +178,8 @@ impl File for EventFile {
         fn getdents(&self, _buf: &mut [u8]) -> isize { -1 }
     fn get_dentry(&self) -> Option<Arc<Dentry>> { None }
     fn lseek(&self, _offset: isize, _whence: i32) -> isize { -1 }
-    fn poll_wait_queue(&self) -> Option<Arc<MPSafeCell<WaitQueue>>> {
-        Some(self.poll_waiters.clone())
+    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
+        alloc::vec![self.poll_waiters.clone()]
     }
     fn as_any(&self) -> &dyn Any { self }
 }

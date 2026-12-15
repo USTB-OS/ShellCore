@@ -1,4 +1,5 @@
 // os/src/net/socket.rs
+use crate::syscall::errno::Errno;
 use crate::auth::{FileMode, PermStat}; // 引入权限相关的类型
 use crate::fs::OpenFlags;
 use crate::fs::{File, Stat}; // 引入 File trait 和 Stat
@@ -204,13 +205,11 @@ impl Drop for TcpSocket {
     }
 }
 impl File for TcpSocket {
-    fn info_type(&self) {
-        println!("tcp socket");
-    }
-    fn is_socket(&self) -> bool {
+
+    fn readable(&self) -> bool {
         true
     }
-    fn readable(&self) -> bool {
+    fn ready_to_read(&self) -> bool {
         let mut sockets = crate::net::SOCKET_SET.exclusive_access();
         if !sockets.iter().any(|(handle, _)| handle == self.handle) {
             return true;
@@ -243,6 +242,9 @@ impl File for TcpSocket {
         socket.can_recv() || is_eof
     }
     fn writable(&self) -> bool {
+        true
+    }
+    fn ready_to_write(&self) -> bool {
         let mut sockets = SOCKET_SET.exclusive_access();
         if !sockets.iter().any(|(handle, _)| handle == self.handle) {
             return false;
@@ -264,10 +266,6 @@ impl File for TcpSocket {
             _ => return true,
         };
         !socket.may_recv() && !socket.may_send()
-    }
-
-    fn poll_wait_queue(&self) -> Option<Arc<MPSafeCell<WaitQueue>>> {
-        socket_poll_wait_queue(self.handle, false)
     }
 
     fn poll_wait_queues(&self, interests: u32) -> Vec<Arc<MPSafeCell<WaitQueue>>> {
@@ -301,9 +299,9 @@ impl File for TcpSocket {
         }
         queues
     }
-    fn read(&self, mut buf: UserBuffer) -> usize {
+    fn read(&self, mut buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         if buf.len() == 0 {
-            return 0;
+            return Ok(0);
         }
         loop {
             let mut sockets = crate::net::SOCKET_SET.exclusive_access();
@@ -329,19 +327,19 @@ impl File for TcpSocket {
                         }
                         drop(sockets);
                         crate::net::net_poll();
-                        return current;
+                        return Ok(current);
                     }
                     Ok(_) => {
                         drop(sockets);
-                        return 0;
+                        return Ok(0);
                     }
                     Err(smoltcp::socket::tcp::RecvError::Finished) => {
                         drop(sockets);
-                        return 0;
+                        return Ok(0);
                     }
                     Err(_e) => {
                         drop(sockets);
-                        return 0;
+                        return Err(Errno::ENOTCONN);
                     }
                 }
             } else if !socket.may_recv()
@@ -355,7 +353,7 @@ impl File for TcpSocket {
                 )
             {
                 drop(sockets);
-                return 0;
+                return Ok(0);
             }
             drop(sockets);
             crate::net::net_poll();
@@ -365,15 +363,16 @@ impl File for TcpSocket {
                 | crate::task::SignalFlags::SIGINT
                 | crate::task::SignalFlags::SIGKILL;
             if get_pending_signals().intersects(interrupting_signals) {
-                return EINTR.as_isize() as usize;
+                return Err(Errno::EINTR);
             }
+            if nonblock { return Err(Errno::EAGAIN); }
             crate::task::suspend_current_and_run_next();
         }
     }
 
-    fn write(&self, buf: UserBuffer) -> usize {
+    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         if buf.len() == 0 {
-            return 0;
+            return Ok(0);
         }
         let mut temp_buf = vec![0u8; buf.len()];
         let mut current = 0;
@@ -388,14 +387,14 @@ impl File for TcpSocket {
             let socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(self.handle);
             if !socket.may_send() {
                 drop(sockets);
-                return 0;
+                return Err(Errno::EPIPE);
             }
             if socket.can_send() {
-                let write_len = socket.send_slice(&temp_buf).unwrap_or(0);
+                let write_len = socket.send_slice(&temp_buf).map_err(|_| Errno::EPIPE)?;
                 if write_len > 0 {
                     drop(sockets);
                     crate::net::net_poll();
-                    return write_len;
+                    return Ok(write_len);
                 }
             }
             drop(sockets);
@@ -406,10 +405,11 @@ impl File for TcpSocket {
                 | crate::task::SignalFlags::SIGINT
                 | crate::task::SignalFlags::SIGKILL;
             if get_pending_signals().intersects(interrupting_signals) {
-                return EINTR.as_isize() as usize;
+                return Err(Errno::EINTR);
             }
 
             // 让出 CPU，等待下一轮调度回来继续尝试发送
+            if nonblock { return Err(Errno::EAGAIN); }
             crate::task::suspend_current_and_run_next();
         }
     }
@@ -581,9 +581,6 @@ impl UdpSocket {
 }
 // 实现 File trait，使其能放进系统的 fd_table 中
 impl File for UdpSocket {
-    fn is_socket(&self) -> bool {
-        true
-    }
     fn get_flags(&self) -> OpenFlags {
         *self.flags.lock()
     }
@@ -593,6 +590,9 @@ impl File for UdpSocket {
         true
     }
     fn readable(&self) -> bool {
+        true
+    }
+    fn ready_to_read(&self) -> bool {
         let mut sockets = crate::net::SOCKET_SET.exclusive_access();
         if !sockets.iter().any(|(handle, _)| handle == self.handle) {
             return true;
@@ -601,6 +601,9 @@ impl File for UdpSocket {
         socket.can_recv()
     }
     fn writable(&self) -> bool {
+        true
+    }
+    fn ready_to_write(&self) -> bool {
         let mut sockets = crate::net::SOCKET_SET.exclusive_access();
         if !sockets.iter().any(|(handle, _)| handle == self.handle) {
             return false;
@@ -634,7 +637,7 @@ impl File for UdpSocket {
         }
         queues
     }
-    fn read(&self, mut buf: UserBuffer) -> usize {
+    fn read(&self, mut buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         loop {
             let mut sockets = crate::net::SOCKET_SET.exclusive_access();
             let socket = sockets.get_mut::<smoltcp::socket::udp::Socket>(self.handle);
@@ -658,7 +661,7 @@ impl File for UdpSocket {
                         }
                         drop(sockets);
                         crate::net::net_poll();
-                        return current;
+                        return Ok(current);
                     }
                     Err(_) => {} // 如果出现异常，跳过，去下面尝试挂起
                 }
@@ -667,6 +670,7 @@ impl File for UdpSocket {
             drop(sockets);
             crate::net::net_poll();
 
+            if nonblock { return Err(Errno::EAGAIN); }
             let queues = crate::net::SOCKET_WAIT_QUEUES.lock();
             if let Some(socket_wait) = queues.get(&self.handle) {
                 let rx_queue = socket_wait.rx_queue.clone();
@@ -684,7 +688,7 @@ impl File for UdpSocket {
             }
         }
     }
-    fn write(&self, buf: UserBuffer) -> usize {
+    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         // 先把用户缓冲区的数据拷贝出来，避免在 loop 里面反复拷贝
         let mut temp_buf = alloc::vec![0u8; buf.len()];
         let mut current = 0;
@@ -696,7 +700,7 @@ impl File for UdpSocket {
 
         let remote = *self.remote_ep.lock();
         if remote.is_none() {
-            return 0; // 或者返回 ENOTCONN 错误码
+            return Err(Errno::EDESTADDRREQ);
         }
         let remote_ep = remote.unwrap();
         loop {
@@ -708,7 +712,7 @@ impl File for UdpSocket {
                         let len = temp_buf.len();
                         drop(sockets);
                         crate::net::net_poll();
-                        return len;
+                        return Ok(len);
                     }
                     Err(e) => {
                         warn!("[Debug Write] Send failed! Error: {:?}", e);
@@ -717,6 +721,7 @@ impl File for UdpSocket {
             }
             drop(sockets);
             crate::net::net_poll();
+            if nonblock { return Err(Errno::EAGAIN); }
             let queues = crate::net::SOCKET_WAIT_QUEUES.lock();
             if let Some(socket_wait) = queues.get(&self.handle) {
                 let tx_queue = socket_wait.tx_queue.clone();
@@ -767,9 +772,7 @@ impl File for UdpSocket {
     fn as_any(&self) -> &dyn Any {
         self
     }
-    fn info_type(&self) {
-        info!("UdpSocket: handle = {}", self.handle);
-    }
+
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -844,9 +847,9 @@ impl File for UnixSocket {
         true
     }
 
-    fn read(&self, mut buf: UserBuffer) -> usize {
+    fn read(&self, mut buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         if buf.len() == 0 {
-            return 0;
+            return Ok(0);
         }
         //修改语义为轮询式读取：如果当前没有数据可读，就让出 CPU 给其他进程，等被唤醒后再来尝试读取。
         let (packet, peer) = loop {
@@ -860,11 +863,12 @@ impl File for UnixSocket {
             drop(inner);
 
             if peer_closed {
-                return 0;
+                return Ok(0);
             }
             if check_pending_signal() {
-                return 0;
+                return Err(Errno::EINTR);
             }
+            if nonblock { return Err(Errno::EAGAIN); }
             suspend_current_and_run_next();
         };
 
@@ -890,16 +894,13 @@ impl File for UnixSocket {
                 inner.recv_queue.push_front(remaining);
             }
         }
-        copied
+        Ok(copied)
     }
 
-    fn write(&self, buf: UserBuffer) -> usize {
-        let mut payload = vec![0u8; buf.len()];
-        let mut payload_len = 0usize;
-        for segment in buf.segments() {
-            let end = payload_len + segment.len();
-            payload[payload_len..end].copy_from_slice(segment);
-            payload_len = end;
+    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+        let payload_len = buf.len();
+        if payload_len == 0 {
+            return Ok(0);
         }
 
         let peer = {
@@ -907,7 +908,7 @@ impl File for UnixSocket {
             inner.peer.as_ref().and_then(Weak::upgrade)
         };
         let Some(peer) = peer else {
-            return 0;
+            return Err(Errno::EPIPE);
         };
 
         let write_len = loop {
@@ -919,8 +920,9 @@ impl File for UnixSocket {
             drop(peer_inner);
 
             if check_pending_signal() {
-                return 0;
+                return Err(Errno::EINTR);
             }
+            if nonblock { return Err(Errno::EAGAIN); }
             suspend_current_and_run_next();
         };
 
@@ -937,7 +939,7 @@ impl File for UnixSocket {
         }
 
         if payload_len == 0 {
-            return 0;
+            return Ok(0);
         }
 
         let attached_prog = {
@@ -959,7 +961,7 @@ impl File for UnixSocket {
         if let Some(prog_fd) = attached_prog {
             let _ = crate::syscall::bpf::run_socket_filter_program(prog_fd);
         }
-        payload_len
+        Ok(payload_len)
     }
 
     fn ready_to_read(&self) -> bool {
@@ -988,8 +990,8 @@ impl File for UnixSocket {
             .is_none()
     }
 
-    fn poll_wait_queue(&self) -> Option<Arc<MPSafeCell<WaitQueue>>> {
-        Some(self.inner.lock().poll_waiters.clone())
+    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
+        alloc::vec![self.inner.lock().poll_waiters.clone()]
     }
 
     fn get_stat(&self) -> Stat {
@@ -1033,9 +1035,7 @@ impl File for UnixSocket {
     fn as_any(&self) -> &dyn Any {
         self
     }
-    fn info_type(&self) {
-        info!("info_type: UnixSocket");
-    }
+
 }
 pub struct RawSocket {
     pub handle: SocketHandle,
@@ -1162,10 +1162,11 @@ impl RawSocket {
 }
 
 impl File for RawSocket {
-    fn info_type(&self) {
-        println!("raw socket");
-    }
+
     fn readable(&self) -> bool {
+        true
+    }
+    fn ready_to_read(&self) -> bool {
         let mut sockets = SOCKET_SET.exclusive_access();
         if !sockets.iter().any(|(handle, _)| handle == self.handle) {
             return true;
@@ -1175,6 +1176,9 @@ impl File for RawSocket {
     }
 
     fn writable(&self) -> bool {
+        true
+    }
+    fn ready_to_write(&self) -> bool {
         let mut sockets = SOCKET_SET.exclusive_access();
         if !sockets.iter().any(|(handle, _)| handle == self.handle) {
             return false;
@@ -1205,7 +1209,7 @@ impl File for RawSocket {
         queues
     }
 
-    fn read(&self, mut buf: UserBuffer) -> usize {
+    fn read(&self, mut buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         loop {
             // 优先检查有没有本地环回的包
             let mut local_queue = self.local_rx_buffer.lock();
@@ -1223,7 +1227,7 @@ impl File for RawSocket {
                         break;
                     }
                 }
-                return current;
+                return Ok(current);
             }
             drop(local_queue);
             // 获取全局 sockets 锁去检查数据
@@ -1247,16 +1251,17 @@ impl File for RawSocket {
                             break;
                         }
                     }
-                    return current;
+                    return Ok(current);
                 }
             }
             drop(sockets);
             crate::net::net_poll();
+            if nonblock { return Err(Errno::EAGAIN); }
             crate::task::block_current_and_run_next(self.read_waiters.get_mutex());
         }
     }
 
-    fn write(&self, buf: UserBuffer) -> usize {
+    fn write(&self, buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         let total_len = buf.len();
         let mut data = vec![0u8; total_len];
         let mut current = 0;
@@ -1266,7 +1271,10 @@ impl File for RawSocket {
             current += copy_len;
         }
 
-        self.send_packet(data)
+        match self.send_packet(data) {
+            0 if total_len != 0 => Err(Errno::EAGAIN),
+            n => Ok(n),
+        }
     }
 
     fn get_stat(&self) -> Stat {

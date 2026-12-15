@@ -311,8 +311,9 @@ fn memfd_frame_regression() -> i32 {
             SYS_PREAD64,
             [fd, dst.as_mut_ptr() as usize, dst.len(), size - 4, 0, 0],
         );
+        let position = syscall(62, [fd, 0, 1]);
         close(fd);
-        if written != 4 || received != 6 || dst != *b"\0\0abcd" {
+        if position != 0 || written != 4 || received != 6 || dst != *b"\0\0abcd" {
             println!(
                 "MEMFD_FRAME_REGRESSION size={} write={} read={} data={:?}",
                 size, written, received, dst
@@ -324,11 +325,99 @@ fn memfd_frame_regression() -> i32 {
     0
 }
 
+fn file_io_regression() -> i32 {
+    const O_NONBLOCK: usize = 0o4000;
+    const SYS_WRITE: usize = 64;
+    const SYS_PREAD: usize = 67;
+    const SYS_PWRITE: usize = 68;
+    let mut fds = [0u32; 2];
+    if syscall(SYSCALL_PIPE, [fds.as_mut_ptr() as usize, O_NONBLOCK, 0]) != 0 {
+        return 1;
+    }
+    let [rx, tx] = fds.map(|fd| fd as usize);
+    let mut dst = [0u8; 2];
+    let src = b"x".as_ptr() as usize;
+    let empty = read(rx, &mut dst);
+    let positioned_write = syscall6(SYS_PWRITE, [tx, src, 1, 0, 0, 0]);
+    let sent = syscall(SYS_WRITE, [tx, src, 1]);
+    let positioned_read = syscall6(SYS_PREAD, [rx, dst.as_mut_ptr() as usize, 1, 0, 0, 0]);
+    let received = read(rx, &mut dst);
+    close(tx);
+    let eof = read(rx, &mut dst);
+    close(rx);
+    let results = [empty, positioned_write, sent, positioned_read, received, eof];
+    if results != [-11, -29, 1, -29, 1, 0] || dst[0] != b'x' {
+        println!("FILE_IO_REGRESSION pipe {:?}", results);
+        return 1;
+    }
+
+    let event = syscall(19, [0, O_NONBLOCK, 0]);
+    if event < 0 {
+        return 1;
+    }
+    let fd = event as usize;
+    let mut bytes = [0u8; 8];
+    let one = 1u64.to_ne_bytes();
+    let max = u64::MAX.to_ne_bytes();
+    let full = (u64::MAX - 1).to_ne_bytes();
+    let counter = [
+        read(fd, &mut bytes),
+        read(fd, &mut dst),
+        syscall(SYS_WRITE, [fd, max.as_ptr() as usize, 8]),
+        syscall(SYS_WRITE, [fd, full.as_ptr() as usize, 8]),
+        syscall(SYS_WRITE, [fd, one.as_ptr() as usize, 8]),
+        read(fd, &mut bytes),
+    ];
+    close(fd);
+    if counter != [-11, -22, -22, 8, -11, 8] || bytes != full {
+        println!("FILE_IO_REGRESSION eventfd {:?}", counter);
+        return 1;
+    }
+
+    // Lack of pending UDP data is not a permission error.
+    let socket = syscall(198, [2, 2 | O_NONBLOCK, 0]);
+    if socket < 0 {
+        println!("FILE_IO_REGRESSION socket {}", socket);
+        return 1;
+    }
+    let received = read(socket as usize, &mut dst);
+    close(socket as usize);
+    if received != -11 {
+        println!("FILE_IO_REGRESSION udp {}", received);
+        return 1;
+    }
+
+    // Block SIGPIPE only in the child so the parent keeps its original mask.
+    let pid = fork();
+    if pid < 0 {
+        return 1;
+    }
+    if pid == 0 {
+        let mask = 1usize << 12;
+        if syscall6(135, [0, &mask as *const usize as usize, 0, 8, 0, 0]) != 0
+            || syscall(SYSCALL_PIPE, [fds.as_mut_ptr() as usize, 0, 0]) != 0
+        {
+            exit(1);
+        }
+        close(fds[0] as usize);
+        let ret = syscall(SYS_WRITE, [fds[1] as usize, src, 1]);
+        exit(if ret == -32 { 0 } else { 1 });
+    }
+    let mut status = -1;
+    if waitpid(pid as usize, &mut status) != pid || status != 0 {
+        println!("FILE_IO_REGRESSION broken pipe status={}", status);
+        return 1;
+    }
+    println!("FILE_IO_REGRESSION pass");
+    0
+}
+
 #[no_mangle]
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if user_access_regression() != 0
+    if file_io_regression() != 0
+        || user_access_regression() != 0
         || mapping_query_regression() != 0
         || mremap_zero_copy_regression() != 0
     {

@@ -41,45 +41,29 @@ use crate::sync::{MPSafeCell, WaitQueue};
 
 /// trait File for all file types
 pub trait File: Send + Sync {
-    /// info name
-    fn info_type(&self);
-    /// the file readable?
+    /// 打开方式是否允许读，与当前有无数据无关。
     fn readable(&self) -> bool;
-    /// the file writable?
+    /// 打开方式是否允许写，与当前有无缓冲空间无关。
     fn writable(&self) -> bool;
-    /// read from the file to buf, return the number of bytes read
-    fn read(&self, _buf: UserBuffer) -> usize { 0 }
-    /// write to the file from buf, return the number of bytes written
-    fn pread(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
-    fn write(&self, _buf: UserBuffer) -> usize { 0 }
-    fn write_nonblock(&self, buf: UserBuffer) -> Result<usize, Errno> {
-        Ok(self.write(buf))
+    /// 顺序读写。已传输部分数据时返回实际字节数，未取得进展时才返回错误。
+    /// 非阻塞操作暂时无法完成时返回 EAGAIN，读到文件末尾返回 Ok(0)。
+    fn read(&self, _buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
     }
-    /// 底层原始读取（绕过页缓存，直接读存储）
-    fn raw_read_at(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
-    /// 底层原始写入（绕过页缓存，直接写存储）。回写脏页等场景使用。
-    fn raw_write_at(&self, _offset: usize, _buf: UserBuffer) -> usize { 0 }
+    fn write(&self, _buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
 
-    /// 带页缓存的读取。默认直接调用 raw_read_at。
-    fn read_at(&self, offset: usize, buf: UserBuffer) -> usize {
-        self.raw_read_at(offset, buf)
+    /// 定位读写不改变共享文件偏移。流式文件默认不支持定位。
+    fn read_at(&self, _offset: usize, _buf: UserBuffer) -> Result<usize, Errno> {
+        Err(Errno::ESPIPE)
     }
-    /// Read into a kernel-owned byte slice.  Executable loading only needs a
-    /// small ELF header/program-header buffer and must not allocate user pages
-    /// merely to inspect it.
-    fn read_kernel_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        // The default path deliberately bypasses the user-page translation
-        // layer.  Concrete regular files can still override this to use their
-        // page cache (OSInode does); devices and pipes retain their existing
-        // raw-read semantics.
-        if buf.is_empty() {
-            return 0;
-        }
-        self.raw_read_at(offset, unsafe { UserBuffer::from_kernel_slice(buf) })
+    fn write_at(&self, _offset: usize, _buf: UserBuffer) -> Result<usize, Errno> {
+        Err(Errno::ESPIPE)
     }
-    /// 带页缓存的写入。默认直接调用 raw_write_at。
-    fn write_at(&self, offset: usize, buf: UserBuffer) -> usize {
-        self.raw_write_at(offset, buf)
+    /// 加载可执行文件时，直接读入内核缓冲区。
+    fn read_kernel_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::ESPIPE)
     }
     /// 获取文件权限信息
     fn get_perm(&self) -> PermStat;
@@ -121,37 +105,15 @@ pub trait File: Send + Sync {
     fn poll_error(&self) -> bool {
         false
     }
-    /// Queue that poll/epoll waiters can sleep on until this file's readiness
-    /// may have changed.  Regular files are always ready in this kernel and
-    /// therefore do not need one.
-    fn poll_wait_queue(&self) -> Option<Arc<MPSafeCell<WaitQueue>>> {
-        None
-    }
-    /// Files with separate read/write state queues can override this to wait
-    /// on only the state transitions requested by the caller.
+    /// 按监听事件返回等待队列。普通文件无需等待。
     fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
-        self.poll_wait_queue().into_iter().collect()
-    }
-    /// 检查读错误
-    /// 
-    /// 如果有错误则返回 Some(errno)，否则返回 None
-    fn check_read_error(&self) -> Option<Errno> {
-        None
-    }
-    /// 检查写错误
-    /// 
-    /// 如果有错误则返回 Some(errno)，否则返回 None
-    fn check_write_error(&self) -> Option<Errno> {
-        None
+        alloc::vec::Vec::new()
     }
     fn as_any(&self) -> &dyn Any {
         unimplemented!("as_any not implemented for this file type")
     }
     fn set_time(&self, _atime: &TimeSpec, _mtime: &TimeSpec) -> isize {
         0
-    }
-    fn ino(&self) -> u64 {
-        self.get_stat().ino
     }
     /// 截断/扩展文件到指定大小
     fn truncate(&self, _len: usize) -> bool {
@@ -171,9 +133,6 @@ pub trait File: Send + Sync {
     /// ioctl 设备控制，默认返回 ENOTTY（不支持的 ioctl 请求）
     fn ioctl(&self, _request: u32, _argp: usize, _mm: &crate::mm::MemorySet) -> isize {
         Errno::ENOTTY.as_isize()
-    }
-    fn is_socket(&self) -> bool {
-        false 
     }
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 
 // ID 19: sys_eventfd2
-pub fn sys_eventfd2(initval: u32, _flags: i32) -> isize {
+pub fn sys_eventfd2(initval: u32, flags: i32) -> isize {
     let task = current_task().unwrap();
     let files = task.inner_exclusive_access().files.clone();
     let mut files = files.exclusive_access();
@@ -11,8 +11,8 @@ pub fn sys_eventfd2(initval: u32, _flags: i32) -> isize {
     files.set_fd(
         fd,
         Arc::new(EventFile::new(initval)),
-        FdFlags::from_bits_truncate(_flags as usize),
-        0,
+        FdFlags::from_bits_truncate(flags as usize) & FdFlags::CLOEXEC,
+        flags as usize & FdFlags::NONBLOCK.bits(),
     );
     fd as isize
 }

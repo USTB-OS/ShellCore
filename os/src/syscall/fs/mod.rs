@@ -172,6 +172,11 @@ struct Flock {
     _pad1: u32,
 }
 
+/// 一次系统调用包含多次 I/O 时，优先返回已经传输的字节数。
+fn partial_io(done: usize, err: crate::syscall::errno::Errno) -> isize {
+    if done == 0 { err.as_isize() } else { done as isize }
+}
+
 fn current_files() -> Arc<crate::sync::MPSafeCell<crate::process::FileDescriptorTable>> {
     current_task()
         .unwrap()

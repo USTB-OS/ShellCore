@@ -16,7 +16,7 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
     drop(inner);
 
     let udp = file.as_any().downcast_ref::<UdpSocket>();
-    if udp.is_none() && !file.readable() {
+    if !file.readable() {
         return EBADF.as_isize();
     }
     let Ok(mut msg) = read_user(&mm, msg_ptr) else {
@@ -103,7 +103,7 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
         };
         buffers.append(pinned);
     }
-    let read_len = file.read(buffers);
+    let read_len = match file.read(buffers, _flags & 0x40 != 0 || fd_status & 0o4000 != 0) { Ok(n) => n, Err(err) => return err.as_isize() };
     if read_len > 0
         && msg.msg_name != 0
         && msg.msg_namelen >= 12
@@ -117,9 +117,6 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
         {
             return EFAULT.as_isize();
         }
-    }
-    if read_len == 0 && (_flags & 0x40) != 0 {
-        return EAGAIN.as_isize();
     }
     read_len as isize
 }

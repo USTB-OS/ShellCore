@@ -98,75 +98,38 @@ pub fn sys_splice(
     };
     //开始写入
     let mut total = 0usize;
-    while total < len {
-        //剩余未读入的长度，创造缓冲区
+    'transfer: while total < len {
         let chunk = (len - total).min(SPLICE_CHUNK);
         let mut kbuf = vec![0u8; chunk];
-        let read_slice = unsafe { core::slice::from_raw_parts_mut(kbuf.as_mut_ptr(), chunk) };
-        let read_buf = unsafe { UserBuffer::from_kernel_slice(read_slice) };
-        //如果输入是非阻塞的且当前没有数据可读，立即返回
-        if nonblock && !file_in.ready_to_read() {
-            return if total == 0 {
-                EAGAIN.as_isize()
-            } else {
-                total as isize
-            };
-        }
-
-        let read_bytes = match in_off {
-            Some(off) => {
-                let n = file_in.read_at(off, read_buf);
-                in_off = in_off.map(|v| v + n);
-                n
-            }
-            None => file_in.read(read_buf),
+        let read_buf = unsafe { UserBuffer::from_kernel_slice(&mut kbuf) };
+        let result = match in_off {
+            Some(off) => file_in.read_at(off, read_buf),
+            None => file_in.read(read_buf, nonblock || total != 0),
         };
-
-        if read_bytes == 0 {
-            break;
-        }
-
-        let mut wrote = 0usize;
+        let read_bytes = match result {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if total == 0 => return err.as_isize(),
+            Err(_) => break,
+        };
+        let mut wrote = 0;
         while wrote < read_bytes {
-            if nonblock && !file_out.ready_to_write() {
-                return if total == 0 {
-                    EAGAIN.as_isize()
-                } else {
-                    total as isize
-                };
-            }
-
-            let write_slice = unsafe {
-                core::slice::from_raw_parts_mut(kbuf.as_mut_ptr().add(wrote), read_bytes - wrote)
+            let write_buf = unsafe { UserBuffer::from_kernel_slice(&mut kbuf[wrote..read_bytes]) };
+            let result = match out_off {
+                Some(off) => file_out.write_at(off, write_buf),
+                None => file_out.write(write_buf, nonblock),
             };
-            let write_buf = unsafe { UserBuffer::from_kernel_slice(write_slice) };
-
-            let n = match out_off {
-                Some(off) => {
-                    let n = file_out.write_at(off, write_buf);
-                    out_off = out_off.map(|v| v + n);
-                    n
-                }
-                None => file_out.write(write_buf),
+            let n = match result {
+                Ok(0) => break 'transfer,
+                Ok(n) => n,
+                Err(err) if total == 0 => return err.as_isize(),
+                Err(_) => break 'transfer,
             };
-
-            if n == 0 {
-                if let Some(err) = file_out.check_write_error() {
-                    return if total == 0 {
-                        err.as_isize()
-                    } else {
-                        total as isize
-                    };
-                }
-                break;
-            }
-
+            // 只提交已经写入目标的字节，短写后的错误也要回填偏移。
             wrote += n;
-        }
-
-        total += wrote;
-        if wrote < read_bytes {
-            break;
+            total += n;
+            in_off = in_off.map(|v| v + n);
+            out_off = out_off.map(|v| v + n);
         }
     }
 

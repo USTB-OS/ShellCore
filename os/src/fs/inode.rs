@@ -1,4 +1,5 @@
 #[allow(unused)]
+use crate::syscall::errno::Errno;
 use super::File;
 use super::VfsInode;
 use crate::auth::PermStat;
@@ -189,9 +190,7 @@ impl OSInode {
 }
 
 impl File for OSInode {
-    fn info_type(&self) {
-        println!("osinode");
-    }
+
     fn readable(&self) -> bool {
         self.readable
     }
@@ -199,15 +198,15 @@ impl File for OSInode {
         self.writable
     }
 
-    fn read(&self, buf: UserBuffer) -> usize {
+    fn read(&self, buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         let mut inner = self.inner.lock();
         let offset = inner.offset;
-        let read_len = self.read_at(offset, buf);
+        let read_len = self.read_at(offset, buf)?;
         inner.offset += read_len;
-        read_len
+        Ok(read_len)
     }
 
-    fn write(&self, buf: UserBuffer) -> usize {
+    fn write(&self, buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         let mut inner = self.inner.lock();
         // O_APPEND 要求每次 write 都从当时的文件末尾开始，而不是只在 open
         // 时设置一次偏移；这样多个追加写入者也不会沿用过期偏移。
@@ -216,75 +215,47 @@ impl File for OSInode {
         } else {
             inner.offset
         };
-        let write_len = self.write_at(offset, buf);
-        inner.offset += write_len;
-        write_len
-    }
-
-    fn raw_read_at(&self, offset: usize, mut buf: UserBuffer) -> usize {
-        let mut total_read = 0;
-        let mut current_offset = offset;
-        for slice in buf.segments_mut() {
-            let read_len = self.inode().raw_read_at(current_offset, &mut *slice);
-            if read_len == 0 {
-                break;
-            }
-            current_offset += read_len;
-            total_read += read_len;
+        let write_len = self.write_at(offset, buf)?;
+        if write_len != 0 {
+            inner.offset = offset + write_len;
         }
-        total_read
+        Ok(write_len)
     }
 
-    fn raw_write_at(&self, offset: usize, buf: UserBuffer) -> usize {
-        let mut total_write = 0;
-        let mut current_offset = offset;
-        for slice in buf.segments() {
-            let write_len = self.inode().raw_write_at(current_offset, &*slice);
-            if write_len == 0 {
-                break;
-            }
-            current_offset += write_len;
-            total_write += write_len;
-        }
-        total_write
-    }
-
-    /// 带页缓存的读取，调用 VfsInode::read_at
-    fn read_at(&self, offset: usize, mut buf: UserBuffer) -> usize {
+    fn read_at(&self, offset: usize, mut buf: UserBuffer) -> Result<usize, Errno> {
         let inode = self.inode();
-
-        let mut total_read = 0;
-        let mut current_offset = offset;
+        if inode.get_stat().mode & 0o170000 == 0o040000 {
+            return Err(Errno::EISDIR);
+        }
+        offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
+        let mut total = 0;
         for slice in buf.segments_mut() {
-            let read_len = inode.read_at(current_offset, &mut *slice);
-            if read_len == 0 {
+            let n = inode.read_at(offset + total, slice);
+            total += n;
+            if n < slice.len() {
                 break;
             }
-            current_offset += read_len;
-            total_read += read_len;
         }
-        total_read
+        Ok(total)
     }
 
-    fn read_kernel_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        self.inode().read_at(offset, buf)
+    fn read_kernel_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+        offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
+        Ok(self.inode().read_at(offset, buf))
     }
 
-    /// 带页缓存的写入，调用 VfsInode::write_at
-    fn write_at(&self, offset: usize, buf: UserBuffer) -> usize {
+    fn write_at(&self, offset: usize, buf: UserBuffer) -> Result<usize, Errno> {
         let inode = self.inode();
-
-        let mut total_write = 0;
-        let mut current_offset = offset;
+        offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
+        let mut total = 0;
         for slice in buf.segments() {
-            let write_len = inode.write_at(current_offset, &*slice);
-            if write_len == 0 {
+            let n = inode.write_at(offset + total, slice);
+            total += n;
+            if n < slice.len() {
                 break;
             }
-            current_offset += write_len;
-            total_write += write_len;
         }
-        total_write
+        Ok(total)
     }
 
     fn get_stat(&self) -> super::Stat {
@@ -392,11 +363,6 @@ impl File for OSInode {
 
     fn get_dentry(&self) -> Option<Arc<super::Dentry>> {
         Some(self.dentry.clone())
-    }
-
-    fn pread(&self, offset: usize, buf: UserBuffer) -> usize {
-        let read_len = self.read_at(offset, buf);
-        read_len
     }
 
     fn get_perm(&self) -> crate::auth::PermStat {

@@ -12,6 +12,7 @@ pub fn sys_readv(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
         return EBADF.as_isize();
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
+    let nonblock = inner.fds[fd].status & (O_NONBLOCK | O_NDELAY) != 0;
     drop(inner);
 
     if !file.readable() {
@@ -21,13 +22,15 @@ pub fn sys_readv(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
     let mut total_read = 0;
     //遍历数组
     for i in 0..iovcnt {
-        let iov_addr = iov_ptr + i * core::mem::size_of::<IoVec>();
+        let Some(iov_addr) = iov_ptr.checked_add(i * core::mem::size_of::<IoVec>()) else {
+            return partial_io(total_read, EFAULT);
+        };
         // 从虚拟地址解引
         let iovec: IoVec = {
             if let Ok(io) = read_user(&mm, iov_addr as *const IoVec) {
                 io
             } else {
-                return EFAULT.as_isize();
+                return partial_io(total_read, EFAULT);
             }
         };
         if iovec.len == 0 {
@@ -37,25 +40,14 @@ pub fn sys_readv(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
         const IOV_BUF_MAX: usize = 1024 * 1024; // 1MB
         let iovec_len = iovec.len.min(IOV_BUF_MAX);
         // 写入缓冲区
-        let Ok(user_buffer) =
-            crate::mm::pin_user_writable(&mm, iovec.base as *mut u8, iovec_len)
+        let Ok(user_buffer) = crate::mm::pin_user_writable(&mm, iovec.base as *mut u8, iovec_len)
         else {
-            return if total_read == 0 {
-                EFAULT.as_isize()
-            } else {
-                total_read as isize
-            };
+            return partial_io(total_read, EFAULT);
         };
-        let read_bytes = file.read(user_buffer);
-        if read_bytes == 0 && iovec_len > 0 {
-            if let Some(err) = file.check_read_error() {
-                return if total_read == 0 {
-                    err.as_isize()
-                } else {
-                    total_read as isize
-                };
-            }
-        }
+        let read_bytes = match file.read(user_buffer, nonblock || total_read != 0) {
+            Ok(n) => n,
+            Err(err) => return partial_io(total_read, err),
+        };
         total_read += read_bytes;
         // 读到底了
         if read_bytes < iovec_len {

@@ -1,4 +1,5 @@
 //!Stdin & Stdout
+use crate::syscall::errno::Errno;
 use super::File;
 use crate::mm::UserBuffer;
 use crate::console::{console_peek_char, console_read_char, echo_if_enabled};
@@ -21,9 +22,7 @@ pub struct Stdout;
 /// stderr file for putting chars to console
 pub struct Stderr;
 impl File for Stdin {
-    fn info_type(&self) {
-        println!("stdin");
-    }
+
     fn readable(&self) -> bool {
         true
     }
@@ -40,20 +39,21 @@ impl File for Stdin {
         false
     }
 
-    fn poll_wait_queue(&self) -> Option<Arc<MPSafeCell<WaitQueue>>> {
-        Some(crate::console::console_input_wait_queue())
+    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
+        alloc::vec![crate::console::console_input_wait_queue()]
     }
 
     fn writable(&self) -> bool {
         false
     }
-    fn read(&self, user_buf: UserBuffer) -> usize {
+    fn read(&self, user_buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+        if user_buf.len() == 0 { return Ok(0); }
         let ch = loop {
             crate::console::note_stdin_reader();
             // Ctrl-C is process-directed and therefore lives in the shared
             // pending set. Check both shared and thread-local pending signals.
             if crate::process::check_pending_signal() {
-                return 0;
+                return Err(Errno::EINTR);
             }
 
             // 优先使用 ready_to_read() 时已缓冲的字符（此时需要补回显）
@@ -69,6 +69,7 @@ impl File for Stdin {
             if let Some(ch) = console_read_char() {
                 break ch;
             }
+            if nonblock { return Err(Errno::EAGAIN); }
             suspend_current_and_run_next();
         };
 
@@ -80,22 +81,12 @@ impl File for Stdin {
             count += 1;
             break; // 目前只读取 1 byte 以匹配忙等待逻辑
         }
-        count
+        Ok(count)
     
     }
 
-    fn raw_read_at(&self, _offset: usize, user_buf: UserBuffer) -> usize {
-        self.read(user_buf)
-    }
-
-    fn write(&self, _user_buf: UserBuffer) -> usize {
-        warn!("write to stdin is not allowed");
-        0
-    }
-
-    fn raw_write_at(&self, _offset: usize, _user_buf: UserBuffer) -> usize {
-        warn!("write_at to stdin is not allowed");
-        0
+    fn write(&self, _user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+        Err(Errno::EBADF)
     }
 
     fn get_stat(&self) -> super::Stat {
@@ -123,20 +114,17 @@ impl File for Stdin {
 }
 
 impl File for Stdout {
-    fn info_type(&self) {
-        println!("stdout");
-    }
+
     fn readable(&self) -> bool {
         false
     }
     fn writable(&self) -> bool {
         true
     }
-    fn read(&self, _user_buf: UserBuffer) -> usize {
-        warn!("read from stdout is not allowed");
-        0
+    fn read(&self, _user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+        Err(Errno::EBADF)
     }
-    fn write(&self, user_buf: UserBuffer) -> usize {
+    fn write(&self, user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         // Keep one write(2) contiguous on the physical console.  The UART
         // driver serializes individual characters, but that still lets output
         // from concurrent processes interleave at character granularity.
@@ -148,13 +136,7 @@ impl File for Stdout {
                 crate::arch::sbi::console_putchar(b as usize);
             }
         }
-        user_buf.len()
-    }
-    fn raw_read_at(&self, _offset: usize, buf: UserBuffer) -> usize {
-        self.read(buf)
-    }
-    fn raw_write_at(&self, _offset: usize, buf: UserBuffer) -> usize {
-        self.write(buf)
+        Ok(user_buf.len())
     }
     fn get_stat(&self) -> super::Stat {
         super::Stat {
@@ -177,20 +159,17 @@ impl File for Stdout {
 }
 
 impl File for Stderr {
-    fn info_type(&self) {
-        println!("stderr");
-    }
+
     fn readable(&self) -> bool {
         false
     }
     fn writable(&self) -> bool {
         true
     }
-    fn read(&self, _user_buf: UserBuffer) -> usize {
-        warn!("read from stderr is not allowed");
-        0
+    fn read(&self, _user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+        Err(Errno::EBADF)
     }
-    fn write(&self, user_buf: UserBuffer) -> usize {
+    fn write(&self, user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         // stderr is the same physical console as stdout.  Lock the whole
         // syscall, including all page-spanning UserBuffer segments.
         let _console_lock = crate::console::CONSOLE_LOCK.exclusive_access();
@@ -199,13 +178,7 @@ impl File for Stderr {
                 crate::arch::sbi::console_putchar(b as usize);
             }
         }
-        user_buf.len()
-    }
-    fn raw_read_at(&self, _offset: usize, buf: UserBuffer) -> usize {
-        self.read(buf)
-    }
-    fn raw_write_at(&self, _offset: usize, buf: UserBuffer) -> usize {
-        self.write(buf)
+        Ok(user_buf.len())
     }
     fn get_stat(&self) -> super::Stat {
         super::Stat {

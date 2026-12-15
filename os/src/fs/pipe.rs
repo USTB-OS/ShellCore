@@ -11,29 +11,7 @@ use crate::process::{
 use crate::sync::WaitQueue;
 use crate::syscall::errno::Errno;
 use core::any::Any;
-use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
-
-// lat_pipe performs one-byte writes for every half round trip.  Keep this
-// diagnostic sparse so it demonstrates forward progress without flooding the
-// serial console and changing the benchmark even more than necessary.
-const PIPE_PROGRESS_INTERVAL: usize = 1024;
-static PIPE_ONE_BYTE_WRITES: AtomicUsize = AtomicUsize::new(0);
-
-fn report_one_byte_write_progress(buffer: &Arc<MPSafeCell<PipeRingBuffer>>) {
-    let completed = PIPE_ONE_BYTE_WRITES.fetch_add(1, Ordering::Relaxed) + 1;
-    if completed % PIPE_PROGRESS_INTERVAL == 0 {
-        let task = crate::task::current_task().unwrap();
-        println!(
-            "[pipe-progress] pid={} tid={} successful_1byte_writes={} interval={} buffer={:p}",
-            task.getpid(),
-            task.gettid(),
-            completed,
-            PIPE_PROGRESS_INTERVAL,
-            Arc::as_ptr(buffer),
-        );
-    }
-}
 
 /// IPC pipe
 pub struct Pipe {
@@ -84,15 +62,7 @@ impl Pipe {
         }
     }
 
-    fn broken_pipe_error(&self) -> Option<Errno> {
-        if !self.writable {
-            return None;
-        }
-        let read_ends_closed = self.buffer.exclusive_access().all_read_ends_closed();
-        if !read_ends_closed {
-            return None;
-        }
-
+    fn signal_broken_pipe(&self) {
         let task = crate::task::current_task().unwrap();
         let mut task_inner = task.inner_exclusive_access();
         task_inner.pending.insert(SignalFlags::SIGPIPE);
@@ -103,92 +73,12 @@ impl Pipe {
             wake_up_task(task.clone());
         }
 
-        Some(Errno::EPIPE)
     }
 
     fn wake_all(queue: &Mutex<WaitQueue>) {
         while wake_up_one(queue) {}
     }
 
-    /// pipe 专用的 read(2) 实现，能够区分真实 EOF 与信号中断。
-    /// File trait 的历史接口只返回 usize，无法表达 EINTR，因此系统调用层
-    /// 在识别到 Pipe 后直接调用此方法。
-    pub fn read_for_syscall(&self, buf: UserBuffer) -> Result<usize, Errno> {
-        assert!(self.readable);
-        let want_to_read = buf.len();
-        let mut buf_iter = buf.into_iter();
-        let mut already_read = 0usize;
-        loop {
-            let mut ring_buffer = self.buffer.exclusive_access();
-            let loop_read = ring_buffer.available_read();
-            if loop_read == 0 {
-                let eof = ring_buffer.all_write_ends_closed();
-                drop(ring_buffer);
-                if eof {
-                    return Ok(already_read);
-                }
-
-                let blocked = block_current_and_run_next_if(&self.read_waiters, || {
-                    let ring_buffer = self.buffer.exclusive_access();
-                    ring_buffer.available_read() == 0 && !ring_buffer.all_write_ends_closed()
-                });
-                if blocked {
-                    let tid = crate::task::current_task().unwrap().gettid();
-                    self.read_waiters.lock().remove_by_tid(tid);
-
-                    // 数据、EOF 和信号可能在唤醒前后同时到达。POSIX read 在已经
-                    // 有数据可读时应优先返回数据，不能让并发的 SIGCHLD 抢先变成
-                    // EINTR，否则 popen("echo ...") 的输出会被调用方当作空结果。
-                    let ring_buffer = self.buffer.exclusive_access();
-                    let has_data = ring_buffer.available_read() > 0;
-                    let eof = ring_buffer.all_write_ends_closed();
-                    drop(ring_buffer);
-                    if has_data {
-                        continue;
-                    }
-                    if eof {
-                        return Ok(already_read);
-                    }
-                    if check_pending_signal() {
-                        return if already_read == 0 {
-                            Err(if pending_signal_should_restart() {
-                                Errno::ERESTART
-                            } else {
-                                Errno::EINTR
-                            })
-                        } else {
-                            Ok(already_read)
-                        };
-                    }
-                }
-                continue;
-            }
-
-            for _ in 0..loop_read {
-                let Some(byte_ref) = buf_iter.next() else {
-                    drop(ring_buffer);
-                    wake_up_one(&self.write_waiters);
-                    crate::process::scheduler::wait::wake_up_all_mp(&self.write_poll_waiters);
-                    return Ok(already_read);
-                };
-                unsafe {
-                    *byte_ref = ring_buffer.read_byte();
-                }
-                already_read += 1;
-                if already_read == want_to_read {
-                    drop(ring_buffer);
-                    wake_up_one(&self.write_waiters);
-                    crate::process::scheduler::wait::wake_up_all_mp(&self.write_poll_waiters);
-                    return Ok(want_to_read);
-                }
-            }
-
-            drop(ring_buffer);
-            wake_up_one(&self.write_waiters);
-            crate::process::scheduler::wait::wake_up_all_mp(&self.write_poll_waiters);
-            return Ok(already_read);
-        }
-    }
 }
 
 impl Drop for Pipe {
@@ -330,17 +220,7 @@ pub fn make_pipe() -> (Arc<Pipe>, Arc<Pipe>) {
 }
 
 impl File for Pipe {
-    fn info_type(&self) {
-        if(self.readable && self.writable) {
-            println!("pipe (read/write)");
-        } else if self.readable {
-            println!("pipe (read)");
-        } else if self.writable {
-            println!("pipe (write)");
-        } else {
-            println!("pipe (closed)");
-        }
-    }
+
     fn readable(&self) -> bool {
         self.readable
     }
@@ -373,161 +253,93 @@ impl File for Pipe {
             false
         }
     }
-    fn poll_wait_queue(&self) -> Option<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
         if self.readable {
-            Some(self.read_poll_waiters.clone())
+            alloc::vec![self.read_poll_waiters.clone()]
         } else if self.writable {
-            Some(self.write_poll_waiters.clone())
+            alloc::vec![self.write_poll_waiters.clone()]
         } else {
-            None
+            alloc::vec::Vec::new()
         }
     }
-    /// 检查管道读是否被打断（例如收到信号）或无法继续读取（例如写端关闭）
-    fn check_read_error(&self) -> Option<Errno> {
-        if self.readable && check_pending_signal() && !self.ready_to_read() {
-            Some(Errno::EINTR)
-        } else {
-            None
-        }
-    }
-    fn check_write_error(&self) -> Option<Errno> {
-        self.broken_pipe_error()
-    }
-    fn read(&self, buf: UserBuffer) -> usize {
-        self.read_for_syscall(buf).unwrap_or(0)
-    }
-    fn write(&self, buf: UserBuffer) -> usize {
-        assert!(self.writable());
-        let want_to_write = buf.len();
-        let mut buf_iter = buf.into_iter();
-        let mut already_write = 0usize;
+    fn read(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+        if !self.readable { return Err(Errno::EBADF); }
+        let want_to_read = buf.len();
+        if want_to_read == 0 { return Ok(0); }
         loop {
-            let mut ring_buffer = self.buffer.exclusive_access();
-            let loop_write = ring_buffer.available_write();
-            if loop_write == 0 {
-                if ring_buffer.all_read_ends_closed() {
-                    drop(ring_buffer);
-                    let _ = self.broken_pipe_error();
-                    return already_write;
+            let mut ring = self.buffer.exclusive_access();
+            let count = ring.available_read().min(want_to_read);
+            if count != 0 {
+                for dst in buf.into_iter().take(count) {
+                    unsafe { *dst = ring.read_byte() };
                 }
-                drop(ring_buffer);
-                if already_write > 0 {
-                    wake_up_one(&self.read_waiters);
-                    crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
-                }
-                if check_pending_signal() {
-                    return already_write;
-                }
-
-                let blocked = block_current_and_run_next_if(&self.write_waiters, || {
-                    let ring_buffer = self.buffer.exclusive_access();
-                    ring_buffer.available_write() == 0 && !ring_buffer.all_read_ends_closed()
+                drop(ring);
+                wake_up_one(&self.write_waiters);
+                crate::process::scheduler::wait::wake_up_all_mp(&self.write_poll_waiters);
+                return Ok(count);
+            }
+            if ring.all_write_ends_closed() {
+                return Ok(0);
+            }
+            drop(ring);
+            if nonblock {
+                return Err(Errno::EAGAIN);
+            }
+            // 数据和 EOF 优先于并发到达的信号。
+            if check_pending_signal() {
+                return Err(if pending_signal_should_restart() {
+                    Errno::ERESTART
+                } else {
+                    Errno::EINTR
                 });
-                if blocked {
-                    let tid = crate::task::current_task().unwrap().gettid();
-                    self.write_waiters.lock().remove_by_tid(tid);
-                }
-                continue;
             }
-            // write at most loop_write bytes
-            for _ in 0..loop_write {
-                if let Some(byte_ref) = buf_iter.next() {
-                    if ring_buffer.all_read_ends_closed() {
-                        drop(ring_buffer);
-                        let _ = self.broken_pipe_error();
-                        return already_write;
-                    }
-                    ring_buffer.write_byte(unsafe { *byte_ref });
-                    already_write += 1;
-                    if already_write % 1024 == 0 {
-                  //      println!("[kernel] Pipe Write Progress: {} / {}", already_write, want_to_write);
-                    }
-                    if already_write == want_to_write {
-                        drop(ring_buffer);
-                        wake_up_one(&self.read_waiters);
-                        crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
-                        if want_to_write == 1 {
-                            //report_one_byte_write_progress(&self.buffer);
-                        }
-                        return want_to_write;
-                    }
-                } else {
-                    drop(ring_buffer);
-                    wake_up_one(&self.read_waiters);
-                    crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
-                    return already_write;
-                }
+            if block_current_and_run_next_if(&self.read_waiters, || {
+                let ring = self.buffer.exclusive_access();
+                ring.available_read() == 0 && !ring.all_write_ends_closed()
+            }) {
+                self.read_waiters.lock().remove_by_tid(crate::task::current_task().unwrap().gettid());
             }
         }
     }
 
-    fn write_nonblock(&self, buf: UserBuffer) -> Result<usize, crate::syscall::errno::Errno> {
-        if !self.writable() {
-            return Err(Errno::EBADF);
-        }
-        let want_to_write = buf.len();
-        let mut buf_iter = buf.into_iter();
-        let mut already_write = 0usize;
-        loop {
-            let mut ring_buffer = self.buffer.exclusive_access();
-            let loop_write = ring_buffer.available_write();
-            if loop_write == 0 {
-                if ring_buffer.all_read_ends_closed() {
-                    drop(ring_buffer);
-                    return if already_write == 0 {
-                        Err(self.broken_pipe_error().unwrap_or(Errno::EPIPE))
-                    } else {
-                        Ok(already_write)
-                    };
-                }
-                return if already_write == 0 {
-                    Err(Errno::EAGAIN)
-                } else {
-                    Ok(already_write)
-                };
+    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+        if !self.writable { return Err(Errno::EBADF); }
+        let len = buf.len();
+        let mut bytes = buf.into_iter();
+        let mut written = 0;
+        while written < len {
+            let mut ring = self.buffer.exclusive_access();
+            if ring.all_read_ends_closed() {
+                drop(ring);
+                self.signal_broken_pipe();
+                return if written == 0 { Err(Errno::EPIPE) } else { Ok(written) };
             }
-            for _ in 0..loop_write {
-                if let Some(byte_ref) = buf_iter.next() {
-                    if ring_buffer.all_read_ends_closed() {
-                        drop(ring_buffer);
-                        return if already_write == 0 {
-                            Err(self.broken_pipe_error().unwrap_or(Errno::EPIPE))
-                        } else {
-                            Ok(already_write)
-                        };
-                    }
-                    ring_buffer.write_byte(unsafe { *byte_ref });
-                    already_write += 1;
-                    if already_write == want_to_write {
-                        drop(ring_buffer);
-                        wake_up_one(&self.read_waiters);
-                        crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
-                        return Ok(want_to_write);
-                    }
-                } else {
-                    drop(ring_buffer);
-                    if already_write > 0 {
-                        wake_up_one(&self.read_waiters);
-                        crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
-                    }
-                    return Ok(already_write);
+            let count = ring.available_write().min(len - written);
+            if count > 0 {
+                for byte in bytes.by_ref().take(count) {
+                    ring.write_byte(unsafe { *byte });
                 }
-            }
-            drop(ring_buffer);
-            if already_write > 0 {
+                written += count;
+                drop(ring);
                 wake_up_one(&self.read_waiters);
                 crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
+                continue;
             }
-            return Ok(already_write);
+            drop(ring);
+            if nonblock {
+                return if written == 0 { Err(Errno::EAGAIN) } else { Ok(written) };
+            }
+            if check_pending_signal() {
+                return if written == 0 { Err(Errno::EINTR) } else { Ok(written) };
+            }
+            if block_current_and_run_next_if(&self.write_waiters, || {
+                let ring = self.buffer.exclusive_access();
+                ring.available_write() == 0 && !ring.all_read_ends_closed()
+            }) {
+                self.write_waiters.lock().remove_by_tid(crate::task::current_task().unwrap().gettid());
+            }
         }
-    }
-
-    fn raw_read_at(&self, _offset: usize, buf: UserBuffer) -> usize {
-        self.read(buf)
-    }
-
-    fn raw_write_at(&self, _offset: usize, buf: UserBuffer) -> usize {
-        self.write(buf)
+        Ok(written)
     }
 
     fn get_stat(&self) -> super::Stat {

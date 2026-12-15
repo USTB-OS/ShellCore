@@ -1,4 +1,5 @@
 // os/src/net/netlink.rs  Netlink 协议族实现)
+use crate::syscall::errno::Errno;
 use crate::fs::{File, Stat};
 use crate::drivers::net::{EthernetDevice, NET_DEVICE};
 use crate::mm::UserBuffer;
@@ -120,13 +121,16 @@ impl StandardNetlinkSocket {
 
 impl File for StandardNetlinkSocket {
     fn readable(&self) -> bool {
+        true
+    }
+    fn ready_to_read(&self) -> bool {
         !self.rx_buffer.lock().is_empty()
     }
     fn writable(&self) -> bool {
         true
     }
 
-    fn write(&self, buf: UserBuffer) -> usize {
+    fn write(&self, buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         const RTM_NEWLINK: u16 = 16;
         const RTM_NEWADDR: u16 = 20;
         const RTM_GETLINK: u16 = 18;
@@ -350,9 +354,9 @@ impl File for StandardNetlinkSocket {
             offset += aligned_msg_len;
         }
 
-        total_len
+        Ok(total_len)
     }
-    fn read(&self, mut buf: UserBuffer) -> usize {
+    fn read(&self, mut buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         let mut rx_lock = self.rx_buffer.lock();
 
         let mut flat_data = alloc::vec::Vec::new();
@@ -365,7 +369,8 @@ impl File for StandardNetlinkSocket {
         }
 
         if flat_data.is_empty() {
-            return 0;
+            if nonblock && buf.len() != 0 && rx_lock.is_empty() { return Err(Errno::EAGAIN); }
+            return Ok(0);
         }
 
         let mut current = 0;
@@ -381,7 +386,7 @@ impl File for StandardNetlinkSocket {
             }
         }
 
-        current
+        Ok(current)
     }
 
     fn get_stat(&self) -> Stat {
@@ -427,7 +432,5 @@ impl File for StandardNetlinkSocket {
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }
-    fn info_type(&self) {
-        info!("StandardNetlinkSocket: protocol = {}", self.protocol);
-    }
+
 }

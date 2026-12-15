@@ -67,7 +67,9 @@ fn elf_u64(input: &[u8], offset: usize) -> Option<u64> {
 
 fn read_file_exact(file: &(dyn File + Send + Sync), mut offset: usize, mut buf: &mut [u8]) -> bool {
     while !buf.is_empty() {
-        let read = file.read_kernel_at(offset, buf);
+        let Ok(read) = file.read_kernel_at(offset, buf) else {
+            return false;
+        };
         if read == 0 || read > buf.len() {
             return false;
         }

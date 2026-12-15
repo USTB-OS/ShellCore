@@ -34,6 +34,8 @@ pub fn sys_sendfile(out_fd: usize, in_fd: usize, _offset_ptr: usize, count: usiz
         return ENOSYS.as_isize();
     }
 
+    let read_nonblock = inner.fds[in_fd].status & (O_NONBLOCK | O_NDELAY) != 0;
+    let write_nonblock = inner.fds[out_fd].status & (O_NONBLOCK | O_NDELAY) != 0;
     drop(inner);
 
     // 缓冲区
@@ -43,29 +45,26 @@ pub fn sys_sendfile(out_fd: usize, in_fd: usize, _offset_ptr: usize, count: usiz
     while total_transferred < count {
         let remain = count - total_transferred;
         let read_len = remain.min(buffer.len());
-        let read_slice = unsafe { core::slice::from_raw_parts_mut(buffer.as_mut_ptr(), read_len) };
-        let user_buf = unsafe { UserBuffer::from_kernel_slice(read_slice) };
-        let read_bytes = in_file.read(user_buf);
+        let user_buf = unsafe { UserBuffer::from_kernel_slice(&mut buffer[..read_len]) };
+        let read_bytes = match in_file.read(user_buf, read_nonblock) {
+            Ok(n) => n,
+            Err(err) => return partial_io(total_transferred, err),
+        };
         if read_bytes == 0 {
             break; // 读到底了
         }
 
         let mut written_so_far = 0;
         while written_so_far < read_bytes {
-            let write_len = read_bytes - written_so_far;
-
-            let write_slice = unsafe {
-                core::slice::from_raw_parts_mut(buffer.as_mut_ptr().add(written_so_far), write_len)
+            let w_user_buf = unsafe {
+                UserBuffer::from_kernel_slice(&mut buffer[written_so_far..read_bytes])
             };
-            let w_user_buf = unsafe { UserBuffer::from_kernel_slice(write_slice) };
-
-            let write_bytes = out_file.write(w_user_buf);
+            let write_bytes = match out_file.write(w_user_buf, write_nonblock) {
+                Ok(n) => n,
+                Err(err) => return partial_io(total_transferred + written_so_far, err),
+            };
             if write_bytes == 0 {
-                if total_transferred == 0 {
-                    return EBADF.as_isize();
-                } else {
-                    break;
-                }
+                return partial_io(total_transferred + written_so_far, EIO);
             }
             written_so_far += write_bytes;
         }

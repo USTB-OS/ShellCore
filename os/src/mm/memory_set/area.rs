@@ -195,7 +195,7 @@ impl MapArea {
                         let file_page_offset =
                             *base_offset + (vpn.0 - self.vpn_range.get_start().0);
                         let man = &crate::fs::SHARED_PAGE_CACHE_MANAGER;
-                        man.write_back_page_cache(file.ino(), file_page_offset);
+                        man.write_back_page_cache(file.get_stat().ino, file_page_offset);
                     }
                 }
 
@@ -427,7 +427,9 @@ impl MapArea {
             return false;
         }
 
-        file.read_at(file_offset, UserBuffer::new(buffers));
+        if file.read_at(file_offset, UserBuffer::new(buffers)).is_err() {
+            return false;
+        }
         if let Some(zero_from) = self.file_zero_from {
             for (vpn, frame) in &frames {
                 let page_start = vpn.0 * PAGE_SIZE;
@@ -613,7 +615,7 @@ impl MapArea {
         let area_start = self.vpn_range.get_start().0.checked_mul(PAGE_SIZE)?;
         let mapping_offset = va.0.checked_sub(area_start)?;
         Some(FutexKey::Shared {
-            object: FutexSharedObject::File(file.ino()),
+            object: FutexSharedObject::File(file.get_stat().ino),
             offset: page_offset
                 .checked_mul(PAGE_SIZE)?
                 .checked_add(mapping_offset)?,

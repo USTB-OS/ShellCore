@@ -367,7 +367,7 @@ impl File for StandardNetlinkSocket {
         }
 
         if !self.rx_buffer.lock().is_empty() {
-            crate::process::scheduler::wait::wake_up_all_mp(&self.read_waiters);
+            crate::process::scheduler::wait::wake_up_all(&self.read_waiters);
         }
         Ok(total_len)
     }

@@ -2,7 +2,7 @@
 
 use crate::process::current_tid;
 use crate::process::scheduler::wait::{
-	block_current_and_run_next_if_mp, wake_up_all_mp,
+	block_current_and_run_next_if, wake_up_all,
 };
 use crate::sync::{MPSafeCell, WaitQueue};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +42,7 @@ impl VforkCompletion {
 			if crate::process::signal::has_pending_sigkill(&task) {
 				return;
 			}
-			block_current_and_run_next_if_mp(&self.waiters, || {
+			block_current_and_run_next_if(&self.waiters, || {
 				!self.done.load(Ordering::Acquire)
 			});
 
@@ -57,7 +57,7 @@ impl VforkCompletion {
 	/// 子进程在 exit 或 exec 后调用此方法，唤醒父进程继续运行
 	pub fn complete(&self) {
 		if !self.done.swap(true, Ordering::AcqRel) {
-			wake_up_all_mp(&self.waiters);
+			wake_up_all(&self.waiters);
 		}
 	}
 }

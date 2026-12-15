@@ -1,9 +1,9 @@
 //! Synchronization and interior mutability primitives
 
 mod mp;
-mod semaphore;
+mod wait_queue;
 mod rw;
 
 pub use mp::{MPSafeCell, MPSafeGuard};
-pub use semaphore::*;
+pub use wait_queue::*;
 pub use rw::*;

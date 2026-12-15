@@ -1,7 +1,7 @@
 use super::{File, PollEvents, PollQueue, Stat};
 use crate::fs::OpenFlags;
 use crate::mm::{pin_user_readable, pin_user_writable, read_user, write_user, UserBuffer};
-use crate::process::scheduler::wait::block_current_and_run_next_if_mp;
+use crate::process::scheduler::wait::block_current_and_run_next_if;
 use crate::process::task::TaskStruct;
 use crate::process::wake_up_task;
 use crate::sync::WaitQueue;
@@ -87,7 +87,7 @@ impl File for UserPageFaultInfo {
             if crate::process::check_pending_signal() {
                 return Err(Errno::EINTR);
             }
-            if block_current_and_run_next_if_mp(&self.read_waiters, || {
+            if block_current_and_run_next_if(&self.read_waiters, || {
                 self.faulting_task.lock().is_none()
             }) {
                 self.read_waiters

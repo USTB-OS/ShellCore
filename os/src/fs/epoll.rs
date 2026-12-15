@@ -2,7 +2,7 @@ use crate::fs::OpenFlags;
 use crate::fs::{File, Stat};
 use crate::fs::{PollEvents, PollQueue};
 use crate::mm::UserBuffer;
-use crate::process::scheduler::wait::wake_up_all_mp;
+use crate::process::scheduler::wait::wake_up_all;
 use crate::sync::{MPSafeCell, WaitQueue};
 use crate::syscall::errno::Errno;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -50,7 +50,7 @@ impl EpollFile {
     }
 
     pub fn wake_waiters(&self) {
-        wake_up_all_mp(&self.waiters);
+        wake_up_all(&self.waiters);
     }
 }
 
@@ -105,7 +105,7 @@ impl EventFile {
         if crate::process::check_pending_signal() {
             return Err(Errno::EINTR);
         }
-        if crate::process::scheduler::wait::block_current_and_run_next_if_mp(
+        if crate::process::scheduler::wait::block_current_and_run_next_if(
             &self.poll_waiters,
             || blocked(*self.count.lock()),
         ) {
@@ -147,7 +147,7 @@ impl File for EventFile {
             drop(count);
             self.wait_for_count(nonblock, |n| n == 0)?;
         };
-        wake_up_all_mp(&self.poll_waiters);
+        wake_up_all(&self.poll_waiters);
         for (dst, byte) in buf.into_iter().zip(value.to_ne_bytes()) {
             unsafe { *dst = byte };
         }
@@ -177,7 +177,7 @@ impl File for EventFile {
             drop(count);
             self.wait_for_count(nonblock, |n| n > limit)?;
         }
-        wake_up_all_mp(&self.poll_waiters);
+        wake_up_all(&self.poll_waiters);
         Ok(8)
     }
     fn get_stat(&self) -> Stat {

@@ -197,8 +197,8 @@ impl Drop for TcpSocket {
         drop(queues);
         drop(sockets);
         for (rx, tx) in poll_waiters {
-            crate::process::scheduler::wait::wake_up_all_mp(&rx);
-            crate::process::scheduler::wait::wake_up_all_mp(&tx);
+            crate::process::scheduler::wait::wake_up_all(&rx);
+            crate::process::scheduler::wait::wake_up_all(&tx);
         }
         crate::net::net_poll();
     }
@@ -422,8 +422,8 @@ pub struct UdpSocket {
 }
 impl Drop for UdpSocket {
     fn drop(&mut self) {
-        crate::process::scheduler::wait::wake_up_all_mp(&self.read_waiters);
-        crate::process::scheduler::wait::wake_up_all_mp(&self.write_waiters);
+        crate::process::scheduler::wait::wake_up_all(&self.read_waiters);
+        crate::process::scheduler::wait::wake_up_all(&self.write_waiters);
         let mut sockets = crate::net::SOCKET_SET.exclusive_access();
         let mut queues = crate::net::SOCKET_WAIT_QUEUES.lock();
         sockets.remove(self.handle);
@@ -607,7 +607,7 @@ impl File for UdpSocket {
             if let Some(socket_wait) = queues.get(&self.handle) {
                 let rx_queue = socket_wait.rx_queue.clone();
                 drop(queues);
-                crate::task::block_current_and_run_next(rx_queue.get_mutex());
+                crate::task::block_current_and_run_next(&rx_queue);
                 let mut queues = crate::net::SOCKET_WAIT_QUEUES.lock();
                 if let Some(socket_wait) = queues.get(&self.handle) {
                     let mut rx_guard = socket_wait.rx_queue.exclusive_access();
@@ -659,7 +659,7 @@ impl File for UdpSocket {
             if let Some(socket_wait) = queues.get(&self.handle) {
                 let tx_queue = socket_wait.tx_queue.clone();
                 drop(queues);
-                crate::task::block_current_and_run_next(tx_queue.get_mutex());
+                crate::task::block_current_and_run_next(&tx_queue);
             } else {
                 drop(queues);
                 crate::task::suspend_current_and_run_next();
@@ -743,7 +743,7 @@ impl UnixSocket {
 
 fn wake_unix_socket_poll_waiters(inner: &Arc<Mutex<UnixSocketInner>>) {
     let waiters = inner.lock().poll_waiters.clone();
-    crate::process::scheduler::wait::wake_up_all_mp(&waiters);
+    crate::process::scheduler::wait::wake_up_all(&waiters);
 }
 
 impl Drop for UnixSocket {
@@ -927,7 +927,6 @@ pub struct RawSocket {
     pub handle: SocketHandle,
     /// IP protocol bound to this raw socket
     pub protocol: u8,
-    pub rx_wait_queue: Arc<Mutex<WaitQueue>>,
     pub local_rx_buffer: Arc<Mutex<VecDeque<Vec<u8>>>>,
     pub read_waiters: Arc<crate::sync::MPSafeCell<crate::sync::WaitQueue>>,
     pub write_waiters: Arc<crate::sync::MPSafeCell<crate::sync::WaitQueue>>,
@@ -948,7 +947,6 @@ impl RawSocket {
             tx_buffer,
         );
 
-        let rx_wait_queue = Arc::new(Mutex::new(WaitQueue::new()));
         let wait_queues = crate::net::SocketWaitQueue::new();
         let rx_waiters = wait_queues.rx_queue.clone();
         let tx_waiters = wait_queues.tx_queue.clone();
@@ -961,7 +959,6 @@ impl RawSocket {
         Self {
             handle,
             protocol,
-            rx_wait_queue,
             // 初始化环回队列
             local_rx_buffer: Arc::new(Mutex::new(VecDeque::new())),
             read_waiters: rx_waiters,
@@ -1008,10 +1005,7 @@ impl RawSocket {
                     }
                 }
                 self.local_rx_buffer.lock().push_back(data);
-                crate::process::scheduler::wait::wake_up_all_mp(&self.read_waiters);
-                if !self.rx_wait_queue.lock().is_empty() {
-                    crate::process::wake_up_one(&self.rx_wait_queue);
-                }
+                crate::process::scheduler::wait::wake_up_all(&self.read_waiters);
                 return total_len;
             }
         }
@@ -1130,7 +1124,7 @@ impl File for RawSocket {
             drop(sockets);
             crate::net::net_poll();
             if nonblock { return Err(Errno::EAGAIN); }
-            crate::task::block_current_and_run_next(self.read_waiters.get_mutex());
+            crate::task::block_current_and_run_next(&self.read_waiters);
         }
     }
 

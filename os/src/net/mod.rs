@@ -257,7 +257,7 @@ pub fn net_poll() {
                     !rx_guard.is_empty()
                 };
                 if has_waiting_task {
-                    crate::task::wake_up_one(socket_wait.rx_queue.get_mutex());
+                    crate::task::wake_up_one(&socket_wait.rx_queue);
                 }
             }
             if can_write {
@@ -266,7 +266,7 @@ pub fn net_poll() {
                     !tx_guard.is_empty()
                 };
                 if has_waiting_task {
-                    crate::task::wake_up_one(socket_wait.tx_queue.get_mutex());
+                    crate::task::wake_up_one(&socket_wait.tx_queue);
                 }
             }
         }

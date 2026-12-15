@@ -1,6 +1,6 @@
 //! Child selection, blocking and reaping share a single predicate.
 use super::{
-    scheduler::wait::{block_current_and_run_next_if_mp, wake_up_all_mp},
+    scheduler::wait::{block_current_and_run_next_if, wake_up_all},
     TaskStruct,
 };
 use crate::errno::Errno;
@@ -78,7 +78,7 @@ impl TaskStruct {
                     return Ok(0);
                 }
                 Scan::Pending => {
-                    block_current_and_run_next_if_mp(&queue, || {
+                    block_current_and_run_next_if(&queue, || {
                         matches!(scan(self, target, false), Scan::Pending)
                     });
                 }
@@ -94,7 +94,7 @@ impl TaskStruct {
                                 .children
                                 .retain(|c| !Arc::ptr_eq(c, &child));
                         }
-                        wake_up_all_mp(&queue);
+                        wake_up_all(&queue);
                     }
                     return result.map(|_| event.pid);
                 }
@@ -105,5 +105,5 @@ impl TaskStruct {
 
 pub(super) fn wake_child_exit_waiters(parent: &TaskStruct) {
     let queue = parent.signal().exclusive_access().wait_chldexit.clone();
-    wake_up_all_mp(&queue);
+    wake_up_all(&queue);
 }

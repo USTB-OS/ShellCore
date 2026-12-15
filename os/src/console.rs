@@ -209,7 +209,7 @@ pub fn console_poll_input() {
         received = true;
     }
     if received {
-        crate::process::scheduler::wait::wake_up_all_mp(&INPUT_WAITERS);
+        crate::process::scheduler::wait::wake_up_all(&INPUT_WAITERS);
     }
 }
 

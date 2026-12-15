@@ -119,7 +119,7 @@ impl MsgManager {
             qid,
             Arc::new(Channel {
                 state: Mutex::new(queue),
-                wait: Mutex::new(crate::sync::WaitQueue::new()),
+                wait: crate::sync::MPSafeCell::new(crate::sync::WaitQueue::new()),
             }),
         );
         Ok(qid)
@@ -318,7 +318,7 @@ impl Msg {
 /// lock which is released before blocking, waking or touching user memory.
 pub struct Channel {
     pub(crate) state: Mutex<MsgQueue>,
-    wait: Mutex<crate::sync::WaitQueue>,
+    wait: crate::sync::MPSafeCell<crate::sync::WaitQueue>,
 }
 impl Channel {
     pub(crate) fn changed(&self) {
@@ -350,7 +350,7 @@ impl Channel {
                 !q.removed && !ready(&q) && !crate::process::check_pending_signal()
             });
             self.wait
-                .lock()
+                .exclusive_access()
                 .remove_by_tid(crate::process::current_tid());
         }
     }

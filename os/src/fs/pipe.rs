@@ -12,15 +12,14 @@ use crate::process::{
 };
 use crate::sync::WaitQueue;
 use crate::syscall::errno::Errno;
-use spin::Mutex;
 
 /// IPC pipe
 pub struct Pipe {
     readable: bool,
     writable: bool,
     buffer: Arc<MPSafeCell<PipeRingBuffer>>,
-    read_waiters: Arc<Mutex<WaitQueue>>,
-    write_waiters: Arc<Mutex<WaitQueue>>,
+    read_waiters: Arc<MPSafeCell<WaitQueue>>,
+    write_waiters: Arc<MPSafeCell<WaitQueue>>,
     read_poll_waiters: Arc<MPSafeCell<WaitQueue>>,
     write_poll_waiters: Arc<MPSafeCell<WaitQueue>>,
 }
@@ -29,8 +28,8 @@ impl Pipe {
     /// create readable pipe
     pub fn read_end_with_buffer(
         buffer: Arc<MPSafeCell<PipeRingBuffer>>,
-        read_waiters: Arc<Mutex<WaitQueue>>,
-        write_waiters: Arc<Mutex<WaitQueue>>,
+        read_waiters: Arc<MPSafeCell<WaitQueue>>,
+        write_waiters: Arc<MPSafeCell<WaitQueue>>,
         read_poll_waiters: Arc<MPSafeCell<WaitQueue>>,
         write_poll_waiters: Arc<MPSafeCell<WaitQueue>>,
     ) -> Self {
@@ -47,8 +46,8 @@ impl Pipe {
     /// create writable pipe
     pub fn write_end_with_buffer(
         buffer: Arc<MPSafeCell<PipeRingBuffer>>,
-        read_waiters: Arc<Mutex<WaitQueue>>,
-        write_waiters: Arc<Mutex<WaitQueue>>,
+        read_waiters: Arc<MPSafeCell<WaitQueue>>,
+        write_waiters: Arc<MPSafeCell<WaitQueue>>,
         read_poll_waiters: Arc<MPSafeCell<WaitQueue>>,
         write_poll_waiters: Arc<MPSafeCell<WaitQueue>>,
     ) -> Self {
@@ -68,9 +67,6 @@ impl Pipe {
         task.queue_signal(SignalFlags::SIGPIPE);
     }
 
-    fn wake_all(queue: &Mutex<WaitQueue>) {
-        while wake_up_one(queue) {}
-    }
 
 }
 
@@ -79,13 +75,13 @@ impl Drop for Pipe {
         // The last endpoint disappearing changes an empty read into EOF, or a
         // full write into EPIPE. Wake everybody so they can observe it.
         if self.readable {
-            Self::wake_all(&self.write_waiters);
+            crate::process::wake_up_all(&self.write_waiters);
         }
         if self.writable {
-            Self::wake_all(&self.read_waiters);
+            crate::process::wake_up_all(&self.read_waiters);
         }
-        crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
-        crate::process::scheduler::wait::wake_up_all_mp(&self.write_poll_waiters);
+        crate::process::scheduler::wait::wake_up_all(&self.read_poll_waiters);
+        crate::process::scheduler::wait::wake_up_all(&self.write_poll_waiters);
     }
 }
 
@@ -189,8 +185,8 @@ impl PipeRingBuffer {
 /// Return (read_end, write_end)
 pub fn make_pipe() -> (Arc<Pipe>, Arc<Pipe>) {
     let buffer = Arc::new(MPSafeCell::new(PipeRingBuffer::new()));
-    let read_waiters = Arc::new(Mutex::new(WaitQueue::new()));
-    let write_waiters = Arc::new(Mutex::new(WaitQueue::new()));
+    let read_waiters = Arc::new(MPSafeCell::new(WaitQueue::new()));
+    let write_waiters = Arc::new(MPSafeCell::new(WaitQueue::new()));
     let read_poll_waiters = Arc::new(MPSafeCell::new(WaitQueue::new()));
     let write_poll_waiters = Arc::new(MPSafeCell::new(WaitQueue::new()));
     let read_end = Arc::new(Pipe::read_end_with_buffer(
@@ -255,7 +251,7 @@ impl File for Pipe {
                 }
                 drop(ring);
                 wake_up_one(&self.write_waiters);
-                crate::process::scheduler::wait::wake_up_all_mp(&self.write_poll_waiters);
+                crate::process::scheduler::wait::wake_up_all(&self.write_poll_waiters);
                 return Ok(count);
             }
             if ring.all_write_ends_closed() {
@@ -277,7 +273,7 @@ impl File for Pipe {
                 let ring = self.buffer.exclusive_access();
                 ring.available_read() == 0 && !ring.all_write_ends_closed()
             }) {
-                self.read_waiters.lock().remove_by_tid(crate::task::current_task().unwrap().gettid());
+                self.read_waiters.exclusive_access().remove_by_tid(crate::task::current_task().unwrap().gettid());
             }
         }
     }
@@ -303,7 +299,7 @@ impl File for Pipe {
                 written += count;
                 drop(ring);
                 wake_up_one(&self.read_waiters);
-                crate::process::scheduler::wait::wake_up_all_mp(&self.read_poll_waiters);
+                crate::process::scheduler::wait::wake_up_all(&self.read_poll_waiters);
                 continue;
             }
             drop(ring);
@@ -317,7 +313,7 @@ impl File for Pipe {
                 let ring = self.buffer.exclusive_access();
                 ring.available_write() == 0 && !ring.all_read_ends_closed()
             }) {
-                self.write_waiters.lock().remove_by_tid(crate::task::current_task().unwrap().gettid());
+                self.write_waiters.exclusive_access().remove_by_tid(crate::task::current_task().unwrap().gettid());
             }
         }
         Ok(written)

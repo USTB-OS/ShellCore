@@ -208,7 +208,7 @@ pub fn trap_handler() -> ! {
                                 *uffd.faulting_address.lock() = stval;
                                 *uffd.faulting_task.lock() = Some(task.clone());
                                 // read 和 poll 共享同一队列，所有等待者醒来后复查。
-                                crate::process::scheduler::wait::wake_up_all_mp(&uffd.read_waiters);
+                                crate::process::scheduler::wait::wake_up_all(&uffd.read_waiters);
                                 uffd_handled = true;
                                 break;
                             }

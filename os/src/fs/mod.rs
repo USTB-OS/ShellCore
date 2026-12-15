@@ -16,10 +16,14 @@ pub use vfs::{InodeDirectory, InodeMetadata, InodePages, VfsInode};
 
 mod devfs;
 mod dir_entry;
+mod directory_stream;
 mod fifo;
 mod file_tree;
+mod path;
+pub(crate) use path::PATH_MAX_LEN;
 mod ino;
 mod inode;
+mod namespace;
 mod pipe;
 mod procfs;
 mod stdio;
@@ -30,17 +34,18 @@ pub use crate::drivers::block::cache::{
     sync_shared_page_cache, PageCache, SHARED_PAGE_CACHE_MANAGER,
 };
 pub use memfd::*;
-pub mod tmpfs;
+mod rootfs;
+mod tmpfs;
 pub use crate::timer::TimeSpec;
 use alloc::string::String;
 use alloc::sync::Arc;
-pub use dir_entry::DirEntry;
 pub use fifo::{create_fifo_in_dentry, is_fifo_mode, open_fifo_file, S_IFIFO, S_IFMT};
 pub use file_tree::Dentry;
-pub use file_tree::{create_file_in_dentry, file_name, parent_path, ROOT_DENTRY};
+pub use file_tree::ROOT_DENTRY;
 pub use ino::get_next_ino;
+pub(crate) use namespace::{create_file_in_dentry, rename_child};
 pub use procfs::mount_procfs;
-pub use tmpfs::{set_up_env_final, setup_oscomp_env};
+pub use rootfs::{set_up_env_final, setup_oscomp_env};
 pub use tmpfs::{TmpfsDirInode, TmpfsFileInode};
 pub use userpagefault::UserPageFaultInfo;
 pub mod epoll;

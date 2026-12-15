@@ -3,13 +3,10 @@ use super::*;
 pub fn sys_openat(dirfd: isize, path: *const u8, flags: u32, mode: u32) -> isize {
     let task = current_task().unwrap();
     let mm = current_user_mm();
-    let path_str = normalize_leading_dot_path(if let Ok(s) = read_user_string(&mm, path, USER_STRING_MAX_LEN) {
-        s
-    } else {
-        return EFAULT.as_isize();
-    });
-    //println!("kernel:pid[{}] tid[{}] sys_openat, dirfd={}, path={}", task.process().pid.0, task.gettid(), dirfd, path_str);
-    //debug!("[kernel] sys_openat: dirfd={}, path={}, flags={}", dirfd, path_str, flags);
+    let path_str = match read_path(&mm, path) {
+        Ok(value) => value,
+        Err(err) => return err.as_isize(),
+    };
     const O_TMPFILE: u32 = 0x400000;
     let (readable, writable) = match flags & 0x3 {
         0x0 => (true, false), // O_RDONLY
@@ -18,28 +15,10 @@ pub fn sys_openat(dirfd: isize, path: *const u8, flags: u32, mode: u32) -> isize
         _ => (true, true),
     };
 
-    // 解析起始目录
-    let start_dentry = if path_str.starts_with('/') {
-        crate::fs::ROOT_DENTRY.clone()
-    } else if dirfd == AT_FDCWD {
-        current_pwd()
-    } else {
-        let files = current_files();
-        let inner = files.exclusive_access();
-        if dirfd < 0 || dirfd as usize >= inner.fds.len() {
-            return EBADF.as_isize();
-        }
-        if let Some(file) = &inner.fds[dirfd as usize].file {
-            if let Some(dentry) = file.get_dentry() {
-                dentry
-            } else {
-                return EBADF.as_isize();
-            }
-        } else {
-            return EBADF.as_isize();
-        }
+    let start_dentry = match path_base(dirfd, &path_str) {
+        Ok(value) => value,
+        Err(err) => return err.as_isize(),
     };
-
     if (flags & O_TMPFILE) != 0 {
         let target_dentry = match start_dentry.find_tree(&path_str, true) {
             Ok(dentry) => dentry,
@@ -90,6 +69,10 @@ pub fn sys_openat(dirfd: isize, path: *const u8, flags: u32, mode: u32) -> isize
     };
     let inode_mode = inode.inode().get_stat().mode;
     let inode_type = inode_mode & S_IFMT;
+    const O_PATH: u32 = 0o10000000;
+    if open_flags.is_nofollow() && inode_type == 0o120000 && flags & O_PATH == 0 {
+        return ELOOP.as_isize();
+    }
     if open_flags.should_be_directory() && inode_type != 0o040000 {
         trace!(
             "kernel:pid[{}] VFS: sys_openat failed - '{}' is not a directory",

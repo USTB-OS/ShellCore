@@ -1,6 +1,6 @@
 use super::VfsInode;
 use crate::syscall::errno::Errno;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +8,6 @@ use lazy_static::*;
 use spin::Mutex;
 
 use crate::drivers::block::BLOCK_DEVICE;
-use crate::process::current_task;
 
 const NEGATIVE_DENTRY_LIMIT: usize = 256;
 
@@ -19,24 +18,24 @@ pub struct Dentry {
     pub file_locks: Mutex<alloc::vec::Vec<super::FileLock>>,
     /// 对当前目录的操作（如插入、删除、查找）都应加此锁
     /// 保证不发生数据竞争
-    pub namespace_lock: Mutex<()>,
+    pub(super) namespace_lock: Mutex<()>,
     /// 子目录（文件）正缓存
-    /// 
+    ///
     /// 目标文件系统的子目录和文件的缓存，
     /// 它们是从 backing filesystem 查找的结果。
-    pub children: Mutex<BTreeMap<String, Arc<Dentry>>>,
+    pub(super) children: Mutex<BTreeMap<String, Arc<Dentry>>>,
     /// 挂载子目录
-    /// 
+    ///
     /// 被挂载到当前目录的子目录和文件的缓存，
     /// 它们是 overlay filesystem 的结果。
-    pub mounted_children: Mutex<BTreeMap<String, Arc<Dentry>>>,
+    pub(super) mounted_children: Mutex<BTreeMap<String, Arc<Dentry>>>,
     /// 子目录负缓存
-    /// 
+    ///
     /// 这些名字在 backing filesystem 中不存在，查找失败时插入到这。
     /// 新增的子目录或文件会清除对应的负缓存，并添加到正缓存中。
     negative_children: Mutex<BTreeMap<String, ()>>,
     /// 记录当前 inode 已经不再被任何父目录引用
-    /// 
+    ///
     /// 当 inode 被 unlink 后，dentry 仍然可能被其他地方引用（如打开的文件描述符），
     /// 但它已经不再属于任何目录树的一部分了。
     unlinked: AtomicBool,
@@ -69,7 +68,7 @@ impl Dentry {
         self.location.lock().parent.clone()
     }
 
-    pub fn relocate(&self, name: String, parent: Weak<Dentry>) {
+    pub(super) fn relocate(&self, name: String, parent: Weak<Dentry>) {
         let mut location = self.location.lock();
         location.name = name;
         location.parent = parent;
@@ -77,7 +76,7 @@ impl Dentry {
     /// Publish a successful backing-filesystem mutation while the caller holds
     /// `namespace_lock`. This is deliberately private: kernel-created pseudo
     /// files and mounted filesystems must use `mount_child`.
-    fn cache_lower_child_locked(
+    pub(super) fn cache_lower_child_locked(
         self: &Arc<Self>,
         name: String,
         inode: Arc<dyn VfsInode>,
@@ -120,11 +119,11 @@ impl Dentry {
     /// Clear an entry from the negative cache while the caller holds
     /// `namespace_lock`.  Namespace mutations outside this module (unlink and
     /// rename) use this after updating their positive dentry cache.
-    pub fn invalidate_negative_child_locked(&self, name: &str) {
+    pub(super) fn invalidate_negative_child_locked(&self, name: &str) {
         self.negative_children.lock().remove(name);
     }
 
-    pub fn mark_unlinked(&self) {
+    pub(super) fn mark_unlinked(&self) {
         self.unlinked.store(true, Ordering::Release);
     }
 
@@ -152,7 +151,10 @@ impl Dentry {
     /// helper. Keeping the final-component lookup and mutation under the same
     /// lock prevents an unlink from deleting a name that a concurrent rename
     /// has rebound in the meantime.
-    pub(crate) fn find_lower_child_locked(self: &Arc<Self>, name: &str) -> Result<Arc<Dentry>, Errno> {
+    pub(super) fn find_lower_child_locked(
+        self: &Arc<Self>,
+        name: &str,
+    ) -> Result<Arc<Dentry>, Errno> {
         let cacheable = self.inode.cache_lookup_results();
         if cacheable {
             if let Some(child) = self.children.lock().get(name).cloned() {
@@ -188,7 +190,7 @@ impl Dentry {
     /// Snapshot mount names with their dentries. Callers use the name rather
     /// than `Dentry::name()` while enumerating, avoiding a location lock per
     /// directory record.
-    pub fn mounted_children_with_names_snapshot(
+    pub(super) fn mounted_children_with_names_snapshot(
         self: &Arc<Self>,
     ) -> alloc::vec::Vec<(String, Arc<Dentry>)> {
         self.mounted_children
@@ -197,106 +199,12 @@ impl Dentry {
             .map(|(name, child)| (name.clone(), child.clone()))
             .collect()
     }
-    /// 递归查找完整路径，例如 "bin/sh" 或 "/bin/sh"
-    /// 将self作为起点，不考虑路径是否以'/'开头
-    pub fn find_tree(
-        self: &Arc<Self>,
-        path: &str,
-        follow_links: bool,
-    ) -> Result<Arc<Dentry>, Errno> {
-        if path.is_empty() {
-            return Ok(self.clone());
-        }
-        // 1. 确定搜索起点
-        let mut current = if path.starts_with('/') {
-            ROOT_DENTRY.clone()
-        } else {
-            self.clone()
-        };
-        // 2. 将路径拆解为动态组件队列 (忽略 ".")
-        let mut components: VecDeque<String> = path
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .map(String::from)
-            .collect();
-        let mut symlink_depth = 0;
-        const MAX_SYMLINK_DEPTH: usize = 8; // 最大软链接解析深度
-        // 3. 核心迭代解析循环
-        while let Some(comp) = components.pop_front() {
-            // 处理上一级目录 ".."
-            if comp == ".." {
-                if let Some(parent) = current.parent().upgrade() {
-                    current = parent;
-                }
-                continue;
-            }
-
-            let next = current.lookup_child(&comp)?;
-
-            // 检查是不是软链接
-            let stat = next.inode.get_stat();
-            let is_symlink = (stat.mode & 0o170000) == 0o120000; // S_IFLNK
-            if is_symlink {
-                let is_last_segment = components.is_empty();
-                // 如果是最后一个路径分量且不需要追踪链接（对应 O_NOFOLLOW），直接返回软链接的 Dentry
-                if is_last_segment && !follow_links {
-                    current = next;
-                    break;
-                }
-                // 深度检查，防止 A -> B -> A 死循环炸掉内核栈
-                symlink_depth += 1;
-                if symlink_depth > MAX_SYMLINK_DEPTH {
-                    warn!(
-                        "[VFS] find_tree: ELOOP (Too many levels of symbolic links) path='{}'",
-                        path
-                    );
-                    return Err(Errno::ELOOP); // 返回错误码表示符号链接循环
-                }
-                // 读取软链接指向的目标路径
-                let size = stat.size as usize;
-                let mut buffer = alloc::vec![0u8; size];
-                let read_len = next.inode.read_at(0, &mut buffer)?;
-                // Keep valid UTF-8 targets borrowed from `buffer` while their
-                // path components are copied into the expansion queue.  The
-                // old `into_owned()` made an otherwise redundant full-target
-                // allocation and copy on every followed symlink.
-                let target_path = alloc::string::String::from_utf8_lossy(&buffer[..read_len]);
-                // 如果软链接目标是绝对路径，起点直接切回根目录
-                if target_path.starts_with('/') {
-                    current = ROOT_DENTRY.clone();
-                }
-                // 把软链接目标拆解，作为新的路径前缀塞入队列
-                let mut new_comps: VecDeque<String> = target_path
-                    .split('/')
-                    .filter(|s| !s.is_empty() && *s != ".")
-                    .map(String::from)
-                    .collect();
-                // 原有剩下的路径接在展开的软链接后面
-                new_comps.extend(components);
-                components = new_comps;
-            } else {
-                // 普通文件或目录，正常步进
-                let is_dir = (stat.mode & 0o170000) == 0o040000; // S_IFDIR
-                // 如果不是目录但后面还有路径组件，说明中间有个路径是文件，在unlink中要做出区分
-                if !is_dir && !components.is_empty() {
-                    return Err(Errno::ENOTDIR); // 返回错误码表示路径中间有文件
-                }
-                current = next;
-            }
-        }
-
-        if path.ends_with('/') && current.inode.get_stat().mode & 0o170000 != 0o040000 {
-            return Err(Errno::ENOTDIR);
-        }
-        Ok(current)
-    }
-
     /// 查找子节点（单级）：返回的是 Dentry 包装，以便继续向下查找
     pub fn find_child(self: &Arc<Self>, name: &str) -> Option<Arc<Dentry>> {
         self.lookup_child(name).ok()
     }
 
-    fn lookup_child(self: &Arc<Self>, name: &str) -> Result<Arc<Dentry>, Errno> {
+    pub(super) fn lookup_child(self: &Arc<Self>, name: &str) -> Result<Arc<Dentry>, Errno> {
         trace!(
             "[kernel] Dentry::find_child: parent={}, name={}",
             self.name(),
@@ -362,78 +270,4 @@ lazy_static! {
             Weak::new(),
         )
     };
-}
-
-pub fn parent_path(path: &str) -> String {
-    let path = path.trim_end_matches('/');
-    if let Some(pos) = path.rfind('/') {
-        if pos == 0 {
-            String::from("/")
-        } else {
-            String::from(&path[..pos])
-        }
-    } else {
-        String::from(".")
-    }
-}
-
-pub fn file_name(path: &str) -> String {
-    let path = path.trim_end_matches('/');
-    if path.is_empty() {
-        return String::from("/");
-    }
-    if let Some(pos) = path.rfind('/') {
-        String::from(&path[pos + 1..])
-    } else {
-        String::from(path)
-    }
-}
-
-/// 将新建 inode 的属主设为当前进程的 fsuid/fsgid（Linux 语义）。
-/// 无当前任务（如内核初始化阶段）时保持默认 uid=0。
-fn set_owner_from_current(inode: &dyn super::InodeMetadata) -> Result<(), Errno> {
-    let Some(task) = current_task() else { return Ok(()) };
-    let cred = task.inner_exclusive_access().cred.clone();
-    let (uid, gid) = {
-        let c = cred.exclusive_access();
-        (c.fsuid(), c.fsgid())
-    };
-    let mut perm = inode.get_stat().permissions();
-    perm.uid = uid;
-    perm.gid = gid;
-    inode.set_perm(perm)
-}
-
-pub fn create_file_in_dentry(parent: &Arc<Dentry>, name: String, mode: u32) -> Result<Arc<Dentry>, Errno> {
-    let _namespace_guard = parent.namespace_lock.lock();
-    if let Some(child) = parent.mounted_children.lock().get(&name).cloned() {
-        return Ok(child);
-    }
-    if let Some(child) = parent.children.lock().get(&name).cloned() {
-        return Ok(child);
-    }
-    // open(O_CREAT) 传入的 mode 通常只包含权限位；inode 的 st_mode 还必须包含
-    // S_IFREG，否则 stat(2) 无法把它识别为普通文件，`test -f` 会失败。
-    let mode = (mode & 0o7777) | 0o100000;
-    let vfs_inode = parent.inode.create_file(&name, mode)?;
-
-    set_owner_from_current(vfs_inode.as_ref())?;
-
-    // Publish the successful backing-filesystem mutation in its positive cache.
-    Ok(parent.cache_lower_child_locked(name, vfs_inode))
-}
-
-pub fn create_dir_in_dentry(parent: &Arc<Dentry>, name: String, _mode: u32) -> Result<Arc<Dentry>, Errno> {
-    let _namespace_guard = parent.namespace_lock.lock();
-    if parent.mounted_children.lock().contains_key(&name) || parent.children.lock().contains_key(&name) {
-        return Err(Errno::EEXIST);
-    }
-    // 解码权限：取 _mode 的低 9 位（权限位）并加上目录类型标志 0o040000 (S_IFDIR)
-    let mode = (_mode & 0o777) | 0o040000;
-    let vfs_inode = parent.inode.create_dir(&name, mode)?;
-
-    set_owner_from_current(vfs_inode.as_ref())?;
-
-    // Publish the successful backing-filesystem mutation in its positive cache.
-    Ok(parent.cache_lower_child_locked(name, vfs_inode))
 }

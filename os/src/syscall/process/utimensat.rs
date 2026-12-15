@@ -2,10 +2,7 @@ use super::*;
 
 pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usize) -> isize {
     let task = current_task().unwrap();
-    let (files, fs) = {
-        let inner = task.inner_exclusive_access();
-        (inner.files.clone(), inner.fs.clone())
-    };
+    let files = task.inner_exclusive_access().files.clone();
     let mm = current_user_mm();
 
     // fd 和路径共用 inode 的时间戳读写逻辑，文件表锁不跨越文件系统操作。
@@ -26,11 +23,11 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
         };
         dentry.inode.clone()
     } else {
-        let cwd = fs.exclusive_access().get_pwd();
-        let Ok(path) = read_user_string(&mm, path_ptr as *const u8, USER_STRING_MAX_LEN) else {
-            return EFAULT.as_isize();
+        let path = match read_path(&mm, path_ptr as *const u8) {
+            Ok(value) => value,
+            Err(err) => return err.as_isize(),
         };
-        match cwd.find_tree(&path, true) {
+        match lookup_at(dirfd as isize, &path, _flags & 0x100 == 0) {
             Ok(dentry) => dentry.inode.clone(),
             Err(err) => return err.as_isize(),
         }

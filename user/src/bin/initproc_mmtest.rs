@@ -587,6 +587,217 @@ fn poll_regression() -> i32 {
     0
 }
 
+fn path_regression() -> i32 {
+    const AT_FDCWD: usize = (-100isize) as usize;
+    const BAD_FD: usize = (-1isize) as usize;
+    const NOFOLLOW: usize = 0o400000;
+    let open =
+        |dir, path: &[u8], flags| syscall6(56, [dir, path.as_ptr() as usize, flags, 0o600, 0, 0]);
+    let mkdir = |dir, path: &[u8]| syscall(34, [dir, path.as_ptr() as usize, 0o700]);
+    let unlink = |dir, path: &[u8], flags| syscall(35, [dir, path.as_ptr() as usize, flags]);
+    let link = |dir, target: &[u8], name: &[u8]| {
+        syscall(36, [target.as_ptr() as usize, dir, name.as_ptr() as usize])
+    };
+    let root = b"/vfs-at-regression\0";
+    if mkdir(AT_FDCWD, root) != 0 {
+        return 1;
+    }
+    let outer = open(BAD_FD, root, 0);
+    if outer < 0 || mkdir(outer as usize, b"./sub\0") != 0 {
+        return 1;
+    }
+    let outer = outer as usize;
+    let sub = open(outer, b"./sub//.\0", 0);
+    let fd = open(outer, b"./data\0", 0o102);
+    if sub < 0 || fd < 0 {
+        return 1;
+    }
+    let sub = sub as usize;
+    let errors = [
+        open(fd as usize, b".\0", 0),
+        open(BAD_FD, b"./data\0", 0),
+        open(outer, b"data/.\0", 0),
+        open(outer, b"data/\0", 0),
+        open(outer, b"\0", 0),
+        unlink(outer, b"data/\0", 0),
+    ];
+    close(fd as usize);
+    if errors != [-20, -9, -20, -20, -2, -20] {
+        println!("PATH_REGRESSION lookup {:?}", errors);
+        return 1;
+    }
+    if link(sub, b"../data\0", b"./link\0") != 0 || link(sub, b"loop\0", b"loop\0") != 0 {
+        return 1;
+    }
+    let fd = open(sub, b"link\0", 0);
+    let symlinks = [
+        open(sub, b"link\0", NOFOLLOW),
+        open(sub, b"link/\0", NOFOLLOW),
+        open(sub, b"loop\0", 0),
+    ];
+    if fd < 0 || symlinks != [-40, -20, -40] {
+        println!("PATH_REGRESSION links {} {:?}", fd, symlinks);
+        return 1;
+    }
+    close(fd as usize);
+    let moved = syscall6(
+        276,
+        [
+            outer,
+            b"./data\0".as_ptr() as usize,
+            sub,
+            b"./moved\0".as_ptr() as usize,
+            0,
+            0,
+        ],
+    );
+    if moved != 0 || open(sub, b"link\0", 0) != -2 {
+        println!("PATH_REGRESSION rename {}", moved);
+        return 1;
+    }
+    // O_CREAT must follow the dangling link to its target without replacing it.
+    let recreated = open(sub, b"link\0", 0o102);
+    if recreated < 0 || open(sub, b"link\0", NOFOLLOW) != -40 {
+        println!("PATH_REGRESSION dangling {}", recreated);
+        return 1;
+    }
+    close(recreated as usize);
+    let cleanup = [
+        unlink(outer, b"data\0", 0),
+        unlink(sub, b"moved\0", 0),
+        unlink(sub, b"link\0", 0),
+        unlink(sub, b"loop\0", 0),
+        unlink(outer, b"sub\0", 0x200),
+        unlink(AT_FDCWD, root, 0x200),
+    ];
+    close(sub);
+    close(outer);
+    if cleanup != [0; 6] {
+        println!("PATH_REGRESSION cleanup {:?}", cleanup);
+        return 1;
+    }
+    println!("PATH_REGRESSION pass");
+    0
+}
+
+fn virtual_fs_regression() -> i32 {
+    const AT_FDCWD: usize = (-100isize) as usize;
+    let open =
+        |path: &[u8], flags| syscall6(56, [AT_FDCWD, path.as_ptr() as usize, flags, 0o600, 0, 0]);
+    // Drain small batches so that every directory has to resume from a cookie.
+    for (path, expected) in [
+        (&b"/proc\0"[..], &b"meminfo"[..]),
+        (b"/proc/self\0", b"maps"),
+        (b"/proc/self/ns\0", b"pid"),
+    ] {
+        let fd = open(path, 0);
+        if fd < 0 {
+            return 1;
+        }
+        let mut buf = [0u8; 48];
+        let mut seen = 0;
+        let mut done = false;
+        for _ in 0..128 {
+            let n = syscall(61, [fd as usize, buf.as_mut_ptr() as usize, buf.len()]);
+            if n < 0 || n as usize > buf.len() {
+                return 1;
+            }
+            if n == 0 {
+                done = true;
+                break;
+            }
+            let mut offset = 0;
+            while offset < n as usize {
+                if offset + 20 > n as usize {
+                    return 1;
+                }
+                let len = u16::from_ne_bytes([buf[offset + 16], buf[offset + 17]]) as usize;
+                if len < 20 || len % 8 != 0 || offset + len > n as usize {
+                    return 1;
+                }
+                let name = &buf[offset + 19..offset + len];
+                if name.split(|b| *b == 0).next() == Some(expected) {
+                    seen += 1;
+                }
+                offset += len;
+            }
+        }
+        close(fd as usize);
+        if seen != 1 || !done {
+            println!("VIRTUAL_FS_REGRESSION dir {:?} {}", path, seen);
+            return 1;
+        }
+    }
+    for (path, prefix) in [
+        (&b"/proc/meminfo\0"[..], &b"MemTotal:"[..]),
+        (b"/proc/self/status\0", b"Name:"),
+        (b"/proc/mounts\0", b"rootfs"),
+        (b"/proc/cgroups\0", b"#subsys_name"),
+        (b"/proc/sys/kernel/pid_max\0", b"32768"),
+    ] {
+        let fd = open(path, 0);
+        if fd < 0 {
+            return 1;
+        }
+        let mut buf = [0u8; 16];
+        let first = read(fd as usize, &mut buf[..2]);
+        let rest = read(fd as usize, &mut buf[2..prefix.len()]);
+        close(fd as usize);
+        if first != 2 || rest != (prefix.len() - 2) as isize || !buf.starts_with(prefix) {
+            println!("VIRTUAL_FS_REGRESSION read {:?}", path);
+            return 1;
+        }
+    }
+    let path = b"/tmp/p3-sparse\0";
+    let link = b"/tmp/p3-link\0";
+    let fd = open(path, 0o102);
+    if fd < 0 {
+        return 1;
+    }
+    let fd = fd as usize;
+    let tail = PAGE_SIZE + 2;
+    let mut data = [0xffu8; 4];
+    let pread = |dst: &mut [u8]| {
+        syscall6(
+            67,
+            [fd, dst.as_mut_ptr() as usize, dst.len(), tail - 3, 0, 0],
+        )
+    };
+    let ok = syscall6(68, [fd, b"x".as_ptr() as usize, 1, tail, 0, 0]) == 1
+        && pread(&mut data) == 4
+        && data == [0, 0, 0, b'x']
+        && syscall(46, [fd, tail - 1, 0]) == 0
+        && syscall(46, [fd, tail + 1, 0]) == 0
+        && pread(&mut data) == 4
+        && data == [0; 4];
+    close(fd);
+    if !ok
+        || syscall(
+            36,
+            [
+                b"p3-sparse\0".as_ptr() as usize,
+                AT_FDCWD,
+                link.as_ptr() as usize,
+            ],
+        ) != 0
+    {
+        println!("VIRTUAL_FS_REGRESSION sparse {}", ok);
+        return 1;
+    }
+    let linked = open(link, 0);
+    if linked < 0 {
+        return 1;
+    }
+    close(linked as usize);
+    for name in [&link[..], &path[..]] {
+        if syscall(35, [AT_FDCWD, name.as_ptr() as usize, 0]) != 0 {
+            return 1;
+        }
+    }
+    println!("VIRTUAL_FS_REGRESSION pass");
+    0
+}
+
 fn inode_io_regression() -> i32 {
     const AT_FDCWD: usize = (-100isize) as usize;
     let open =
@@ -718,18 +929,26 @@ fn inode_io_regression() -> i32 {
         return 1;
     }
     let dir_fd = dir_fd as usize;
+    let alias = syscall(23, [dir_fd, 0, 0]);
+    let second = open(b"/tmp/vfs-dir-regression\0", 0);
+    if alias < 0 || second < 0 {
+        return 1;
+    }
     // A short first window must not advance the directory cursor.
     let ptr = base as usize + PAGE_SIZE - 4;
     let entries = [
         syscall(61, [dir_fd, ptr, 4]),
         syscall(61, [dir_fd, ptr, 128]),
-        syscall(61, [dir_fd, ptr, 128]),
-        syscall(62, [dir_fd, 0, 0]),
+        syscall(61, [alias as usize, ptr, 128]),
+        syscall(61, [second as usize, ptr, 128]),
+        syscall(62, [alias as usize, 0, 0]),
         syscall(61, [dir_fd, ptr, 128]),
     ];
+    close(alias as usize);
+    close(second as usize);
     close(dir_fd);
     syscall(SYSCALL_MUNMAP, [base as usize, PAGE_SIZE * 2, 0]);
-    if entries[1] <= 0 || entries != [-22, entries[1], 0, 0, entries[1]] {
+    if entries[1] <= 0 || entries != [-22, entries[1], 0, entries[1], 0, entries[1]] {
         println!("INODE_IO_REGRESSION getdents {:?}", entries);
         return 1;
     }
@@ -883,7 +1102,9 @@ fn file_io_regression() -> i32 {
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if inode_io_regression() != 0
+    if virtual_fs_regression() != 0
+        || path_regression() != 0
+        || inode_io_regression() != 0
         || file_io_regression() != 0
         || poll_regression() != 0
         || user_access_regression() != 0

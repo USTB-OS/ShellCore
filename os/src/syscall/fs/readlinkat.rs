@@ -14,40 +14,11 @@ pub fn sys_readlinkat(_dirfd: isize, _path: *const u8, _buf: *mut u8, _len: usiz
     }
     // 路径获取
     let mm = current_user_mm();
-    let path_str = match read_user_string(&mm, _path, PATH_MAX_LEN) {
-        Ok(path) => path,
-        Err(UserCStringError::TooLong) => return ENAMETOOLONG.as_isize(),
-        Err(UserCStringError::Invalid) => return EFAULT.as_isize(),
+    let path_str = match read_path(&mm, _path) {
+        Ok(value) => value,
+        Err(err) => return err.as_isize(),
     };
-    if path_str.is_empty() {
-        return ENOENT.as_isize();
-    }
-    if path_str.len() > PATH_MAX_LEN || path_str.split('/').any(|part| part.len() > NAME_MAX_LEN) {
-        return ENAMETOOLONG.as_isize();
-    }
-    // 获取工作路径并查找
-    let base_dentry = if path_str.starts_with('/') {
-        ROOT_DENTRY.clone()
-    } else if _dirfd == AT_FDCWD {
-        current_pwd()
-    } else {
-        let files = current_files();
-        let inner = files.exclusive_access();
-        if _dirfd < 0 || _dirfd as usize >= inner.fds.len() {
-            return EBADF.as_isize();
-        }
-        let dentry = match &inner.fds[_dirfd as usize].file {
-            Some(file) => file.get_dentry(),
-            None => return EBADF.as_isize(),
-        };
-        drop(inner);
-        match dentry {
-            Some(dentry) if (dentry.inode.get_stat().mode & S_IFMT) == 0o040000 => dentry,
-            Some(_) | None => return ENOTDIR.as_isize(),
-        }
-    };
-    // 查找路径对应的 dentry
-    let link_dentry = match base_dentry.find_tree(&path_str, false) {
+    let link_dentry = match lookup_at(_dirfd, &path_str, false) {
         Ok(d) => d,
         Err(err) => return err.as_isize(),
     };

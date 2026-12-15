@@ -2,10 +2,9 @@ use super::*;
 
 pub fn sys_statfs(path: *const u8, buf: *mut Statfs) -> isize {
     let mm = current_user_mm();
-    let path_str = match read_user_string(&mm, path, PATH_MAX_LEN) {
-        Ok(path) => path,
-        Err(UserCStringError::TooLong) => return ENAMETOOLONG.as_isize(),
-        Err(UserCStringError::Invalid) => return EFAULT.as_isize(),
+    let path_str = match read_path(&mm, path) {
+        Ok(value) => value,
+        Err(err) => return err.as_isize(),
     };
     trace!(
         "kernel:pid[{}] sys_statfs path={}",
@@ -17,13 +16,7 @@ pub fn sys_statfs(path: *const u8, buf: *mut Statfs) -> isize {
         return EFAULT.as_isize();
     }
 
-    // 1. 根据传入的路径，从目录树中找到对应的文件/目录节点
-    let start_dentry = if path_str.starts_with('/') {
-        crate::fs::ROOT_DENTRY.clone()
-    } else {
-        current_pwd()
-    };
-    let target_dentry = match start_dentry.find_tree(&path_str, true) {
+    let target_dentry = match lookup_at(AT_FDCWD, &path_str, true) {
         Ok(dentry) => dentry,
         Err(err) => return err.as_isize(),
     };

@@ -8,16 +8,16 @@ pub fn sys_mount(
     mountflags: u32,
 ) -> isize {
     let mm = current_user_mm();
-    let source_str = normalize_leading_dot_path(if let Ok(s) = read_user_string(&mm, source, USER_STRING_MAX_LEN) {
+    let source_str = if let Ok(s) = read_user_string(&mm, source, USER_STRING_MAX_LEN) {
         s
     } else {
         return EFAULT.as_isize();
-    });
-    let target_str = normalize_leading_dot_path(if let Ok(s) = read_user_string(&mm, target, USER_STRING_MAX_LEN) {
+    };
+    let target_str = if let Ok(s) = read_user_string(&mm, target, USER_STRING_MAX_LEN) {
         s
     } else {
         return EFAULT.as_isize();
-    });
+    };
     let filesystemtype_str = {
         if let Ok(s) = read_user_string(&mm, filesystemtype, USER_STRING_MAX_LEN) {
             s

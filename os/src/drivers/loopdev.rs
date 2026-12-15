@@ -9,7 +9,7 @@ use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use crate::sync::MPSafeCell;
-use crate::fs::{File, OSInode, VfsInode, TimeSpec, ROOT_DENTRY, file_name, parent_path};
+use crate::fs::{File, OSInode, VfsInode, TimeSpec, ROOT_DENTRY};
 use crate::ext4fs::BlockDevice;
 use crate::ext4fs::ext4::Ext4FS;
 use crate::mm::UserBuffer;
@@ -224,16 +224,10 @@ pub fn mount_loop_device(loop_device: Arc<LoopDevice>, mount_point: &str) -> Res
     let root_inode = ext4fs.get_inode(2);
 
     // 挂载到文件系统目录树中
-    let parent_dir = parent_path(mount_point);
-    let name = file_name(mount_point);
-    
-    if let Ok(parent_dentry) = ROOT_DENTRY.find_tree(&parent_dir, true) {
-        // A filesystem root belongs in the namespace overlay table.
-        parent_dentry.mount_child(name, root_inode);
-        Ok(id)
-    } else {
-        return Err(Errno::ENOENT.as_isize());
-    }
+    let (parent_dentry, name) = ROOT_DENTRY.resolve_parent(mount_point)
+        .map_err(|err| err.as_isize())?;
+    parent_dentry.mount_child(name, root_inode);
+    Ok(id)
 }
 
 /// loop control设备

@@ -293,7 +293,8 @@ pub(crate) fn clear_child_tid_and_wake(mm: &MemorySet, clear_child_tid: usize) {
     }
 }
 
-use super::{errno::Errno::*, normalize_leading_dot_path};
+use super::errno::Errno::*;
+use super::fs::path::{lookup_at, parent_at, read_path};
 use crate::fs::{open_file, OpenFlags, PollEvents, PollQueue};
 use crate::process::signal::{SignalAltStack, SS_AUTODISARM, SS_DISABLE};
 pub use crate::process::timer::{

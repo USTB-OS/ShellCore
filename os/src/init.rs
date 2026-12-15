@@ -1,7 +1,7 @@
 use alloc::string::ToString;
 use lazy_static::lazy_static;
 use alloc::sync::Arc;
-use crate::fs::{ROOT_DENTRY, tmpfs::*};
+use crate::fs::{ROOT_DENTRY, TmpfsFileInode, TmpfsDirInode};
 
 lazy_static!(
     pub static ref BUSYBOX_PATH: &'static str = "/init/busybox\0";

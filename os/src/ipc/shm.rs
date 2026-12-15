@@ -1,6 +1,6 @@
 use crate::id_allocator::RecycleAllocator;
 use crate::sync::MPSafeCell;
-use crate::fs::tmpfs::TmpfsFileInode;
+use crate::fs::TmpfsFileInode;
 use crate::fs::FileMapping;
 
 use alloc::sync::Arc;

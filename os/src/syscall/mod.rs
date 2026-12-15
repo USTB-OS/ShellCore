@@ -249,60 +249,17 @@ use fs::*;
 use process::*;
 use prctl::*;
 use mm::*;
-use alloc::string::String;
+
 use crate::net::MsgHdr;
 
 use crate::get_hart_id;
-use crate::mm::{read_user_string, MemorySet};
+
 use crate::syscall::net::*;
 
 use crate::{fs::Stat, task::{SignalAction, current_task}};
 
 // 默认上限沿用原用户字符串读取接口。路径和 exec 参数可指定更小的限制。
 const USER_STRING_MAX_LEN: usize = 128 * 1024;
-const PATH_MAX_LEN: usize = 256;
-
-pub(crate) fn normalize_leading_dot_path(path: String) -> String {
-    if !path.starts_with('.') {
-        return path;
-    }
-    let fs = current_task().unwrap().inner_exclusive_access().fs.clone();
-    let cwd = fs.exclusive_access().get_pwd().get_full_path();
-    if path == "." {
-        return current_task()
-            .unwrap()
-            .inner_exclusive_access()
-            .fs
-            .exclusive_access()
-            .get_pwd()
-            .get_full_path()
-    }
-    if let Some(rest) = path.strip_prefix("./") {
-        let cwd = current_task()
-            .unwrap()
-            .inner_exclusive_access()
-            .fs
-            .exclusive_access()
-            .get_pwd()
-            .get_full_path();
-        if cwd.ends_with('/') {
-            return alloc::format!("{}{}", cwd, rest);
-        }
-        return alloc::format!("{}/{}", cwd, rest);
-    }
-    // "..", "../..." and dot-prefixed names are meaningful paths, not a
-    // spelling of the current directory. Let Dentry::find_tree resolve them.
-    path
-}
-
-
-pub fn translate_path(mm: &MemorySet, path: *const u8) -> Result<String, Errno> {
-    let path = read_user_string(mm, path, USER_STRING_MAX_LEN).map_err(|_| Errno::EFAULT)?;
-    if path.len() > PATH_MAX_LEN {
-        return Err(Errno::ENAMETOOLONG);
-    }
-    Ok(path)
-}
 
 #[no_mangle]
 /// handle syscall exception with `syscall_id` and other arguments
@@ -315,7 +272,7 @@ pub fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_OPENAT => sys_openat(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as u32),
         SYSCALL_CLOSE => sys_close(args[0]),
         SYSCALL_FLOCK => sys_flock(args[0], args[1]),
-        SYSCALL_ACCESSAT => sys_accessat(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as u32),
+        SYSCALL_ACCESSAT => sys_accessat(args[0] as isize, args[1] as *const u8, args[2] as u32, 0),
         SYSCALL_FACCESSAT2 => sys_faccessat2(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as u32),
         SYSCALL_PIPE => sys_pipe(args[0] as *mut usize, args[1]),
         SYSCALL_LINKAT => sys_linkat(args[1] as *const u8, args[3] as *const u8),
@@ -468,7 +425,7 @@ pub fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_SPAWN => sys_spawn(args[0] as *const u8),
         SYSCALL_SET_PRIORITY => sys_set_priority(args[0] as isize),
         SYSCALL_TIMES => sys_times(args[0] as *mut usize),
-        SYSCALL_MKDIR => sys_mkdir(args[1] as *const u8, args[2] as u32),
+        SYSCALL_MKDIR => sys_mkdir(args[0] as isize, args[1] as *const u8, args[2] as u32),
         SYSCALL_GETDENTS => sys_getdents(args[0], args[1] as *mut u8, args[2]),
         SYSCALL_GETCWD => sys_getcwd(args[0] as *mut u8, args[1]),
         SYSCALL_CHDIR => sys_chdir(args[0] as *const u8),

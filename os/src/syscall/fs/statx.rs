@@ -16,10 +16,9 @@ pub fn sys_statx(dirfd: isize, path: *const u8, flags: u32, mask: u32, st: *mut 
     let path_str = if path.is_null() && (flags & AT_EMPTY_PATH) != 0 {
         String::new()
     } else {
-        match read_user_string(&mm, path, PATH_MAX_LEN) {
+        match read_path(&mm, path) {
             Ok(path) => path,
-            Err(UserCStringError::TooLong) => return ENAMETOOLONG.as_isize(),
-            Err(UserCStringError::Invalid) => return EFAULT.as_isize(),
+            Err(err) => return err.as_isize(),
         }
     };
     //println!("kernel:pid[{}] sys_statx: dirfd={}, path={}, flags=0x{:x}, mask=0x{:x}", task.process().pid.0, dirfd, path_str, flags, mask);
@@ -43,7 +42,7 @@ pub fn sys_statx(dirfd: isize, path: *const u8, flags: u32, mask: u32, st: *mut 
             return ENOENT.as_isize();
         }
 
-        let mut statx_data = if dirfd == AT_FDCWD {
+        let mut statx_data = if dirfd as i32 == AT_FDCWD as i32 {
             current_pwd().inode.get_statx()
         } else {
             let files = current_files();
@@ -76,44 +75,8 @@ pub fn sys_statx(dirfd: isize, path: *const u8, flags: u32, mask: u32, st: *mut 
         return 0;
     }
 
-    // ---- 路径长度校验：整条路径 > PATH_MAX(4096) 或任一分量 > NAME_MAX(255) → ENAMETOOLONG ----
-    if path_str.len() > PATH_MAX_LEN {
-        return ENAMETOOLONG.as_isize();
-    }
-    for comp in path_str.split('/') {
-        if comp.len() > NAME_MAX_LEN {
-            return ENAMETOOLONG.as_isize();
-        }
-    }
-
-    let start_dentry = if path_str.starts_with('/') {
-        crate::fs::ROOT_DENTRY.clone()
-    } else if dirfd == AT_FDCWD {
-        current_pwd()
-    } else {
-        let files = current_files();
-        let inner = files.exclusive_access();
-        if dirfd < 0 || dirfd as usize >= inner.fds.len() {
-            return EBADF.as_isize();
-        }
-        match &inner.fds[dirfd as usize].file {
-            Some(file) => match file.get_dentry() {
-                Some(dentry) => {
-                    // 相对路径从 dirfd 开始解析：dirfd 必须指向目录，否则 ENOTDIR
-                    if (dentry.inode.get_stat().mode & 0o170000) != 0o040000 {
-                        return ENOTDIR.as_isize();
-                    }
-                    dentry
-                }
-                // 有效 fd 但无 dentry（管道/终端/设备等非目录）→ ENOTDIR
-                None => return ENOTDIR.as_isize(),
-            },
-            None => return EBADF.as_isize(),
-        }
-    };
-
     let follow_links = (flags & AT_SYMLINK_NOFOLLOW) == 0;
-    match start_dentry.find_tree(&path_str, follow_links) {
+    match lookup_at(dirfd, &path_str, follow_links) {
         Ok(target_dentry) => {
             let mut stat = target_dentry.inode.get_statx();
             // 检查是否有缓存的时间数据，如果有则覆盖 stat 中的时间字段

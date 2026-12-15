@@ -3,7 +3,7 @@ use crate::syscall::errno::Errno;
 use super::{VfsInode, Stat, Statx, ROOT_DENTRY};
 use alloc::sync::Arc;
 use alloc::string::String;
-use crate::fs::tmpfs::TmpfsDirInode;
+use crate::fs::TmpfsDirInode;
 use crate::mm::UserBuffer;
 use crate::fs::File;
 use crate::console::console_read_char;

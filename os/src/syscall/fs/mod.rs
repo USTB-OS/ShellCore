@@ -100,11 +100,12 @@ pub use vmsplice::sys_vmsplice;
 pub use write::sys_write;
 pub use writev::sys_writev;
 
-use super::{errno::Errno::*, normalize_leading_dot_path, translate_path};
+pub(crate) mod path;
+use path::{lookup_at, parent_at, path_base, read_path};
 use crate::auth::FileMode;
 use crate::fs::{
-    create_fifo_in_dentry, create_file_in_dentry, file_name, is_fifo_mode, make_dir, make_pipe,
-    open_fifo_file, open_file, parent_path, Dentry, File, OpenFlags, Stat, Statx,
+    create_fifo_in_dentry, create_file_in_dentry, is_fifo_mode, make_dir, make_pipe,
+    open_fifo_file, open_file, Dentry, File, OpenFlags, Stat, Statx,
     UserPageFaultInfo, ROOT_DENTRY, S_IFMT,
 };
 use crate::syscall::USER_STRING_MAX_LEN;
@@ -154,8 +155,7 @@ const O_RDWR: u32 = 0o2;
 use super::errno::Errno::*;
 
 const AT_REMOVEDIR: usize = 0x200;
-const PATH_MAX_LEN: usize = 4096;
-const NAME_MAX_LEN: usize = 255;
+
 
 /// riscv64 `struct flock` 用户态 ABI：
 /// short l_type; short l_whence; off_t l_start; off_t l_len; pid_t l_pid

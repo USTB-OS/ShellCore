@@ -85,7 +85,7 @@ pub fn sys_clock_adjtime(which_clock: i32, tp: *mut Timex) -> isize {
         }
     }
 
-    let now_ns = current_wallclock_ns();
+    let now_ns = current_realtime_ns();
     tx.offset = state.offset;
     tx.freq = state.freq;
     tx.maxerror = state.maxerror;

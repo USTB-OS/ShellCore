@@ -14,9 +14,6 @@ pub fn sys_clock_nanosleep(
     remain: *mut TimeSpec,
 ) -> isize {
     const TIMER_ABSTIME: usize = 1;
-    const CLOCK_REALTIME: usize = 0;
-    const CLOCK_MONOTONIC: usize = 1;
-
     // 仅支持 REALTIME 和 MONOTONIC 两种时钟
     if clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC {
         return EINVAL.as_isize();
@@ -36,7 +33,7 @@ pub fn sys_clock_nanosleep(
         return EINVAL.as_isize();
     }
 
-    let request_ns = if let Some(ns) = timespec_to_ns(&req_val) {
+    let request_ns = if let Some(ns) = req_val.checked_ns() {
         ns
     } else {
         return EINVAL.as_isize();
@@ -44,11 +41,16 @@ pub fn sys_clock_nanosleep(
 
     // 处理 TIMER_ABSTIME: request 是目标绝对时间点
     let (effective_req, effective_remain) = if flags == TIMER_ABSTIME {
-        let now_ns = clock_now_ns(clock_id);
+        let Some(now_ns) = clock_now_ns(clock_id) else {
+            return EINVAL.as_isize();
+        };
         if request_ns <= now_ns {
             return 0; // 目标时间已过，立即返回
         }
-        (ns_to_timespec(request_ns - now_ns), core::ptr::null_mut())
+        (
+            TimeSpec::from_ns((request_ns - now_ns) as u128),
+            core::ptr::null_mut(),
+        )
     } else if flags != 0 {
         return EINVAL.as_isize(); // 不支持的 flags
     } else {

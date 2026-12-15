@@ -5,10 +5,9 @@ use core::sync::atomic::{AtomicI32, Ordering};
 use lazy_static::lazy_static;
 use spin::Mutex;
 
-use crate::arch::timer::get_time_us;
 use crate::process::registry::{get_process, tid2task, TID2TCB};
 use crate::process::signal::SignalFlags;
-use crate::timer::{current_realtime_ns, queue_timer_signal, TimeSpec};
+use crate::timer::{clock_now_ns, TimeSpec};
 
 /// Linux内核使用的sigevent布局；只保留timer_create需要读取的字段。
 #[repr(C)]
@@ -86,32 +85,6 @@ pub fn remove_process_posix_timers(owner_pid: usize) {
         .retain(|_, timer| timer.owner_pid != owner_pid);
 }
 
-fn timespec_to_ns(value: TimeSpec) -> Option<u128> {
-    if value.tv_nsec >= 1_000_000_000 {
-        return None;
-    }
-    Some((value.tv_sec as u128) * 1_000_000_000 + value.tv_nsec as u128)
-}
-
-fn ns_to_timespec(value: u128) -> TimeSpec {
-    TimeSpec {
-        tv_sec: (value / 1_000_000_000).min(usize::MAX as u128) as usize,
-        tv_nsec: (value % 1_000_000_000) as usize,
-    }
-}
-
-fn realtime_ns() -> u128 {
-    current_realtime_ns() as u128
-}
-
-fn clock_now_ns(clock_id: i32) -> u128 {
-    if clock_id == 0 {
-        realtime_ns()
-    } else {
-        (get_time_us() as u128) * 1_000
-    }
-}
-
 /// 查询定时器当前剩余时间和重复周期，仅允许所属进程访问。
 pub fn get_posix_timer_spec(id: i32, owner_pid: usize) -> Option<ITimerSpec> {
     let timers = POSIX_TIMERS.lock();
@@ -119,13 +92,14 @@ pub fn get_posix_timer_spec(id: i32, owner_pid: usize) -> Option<ITimerSpec> {
     if timer.owner_pid != owner_pid {
         return None;
     }
+    let now = clock_now_ns(timer.clock_id as usize)? as u128;
     let remaining_ns = timer
         .expires_ns
-        .map(|expires| expires.saturating_sub(clock_now_ns(timer.clock_id)))
+        .map(|expires| expires.saturating_sub(now))
         .unwrap_or(0);
     Some(ITimerSpec {
-        it_interval: ns_to_timespec(timer.interval_ns),
-        it_value: ns_to_timespec(remaining_ns),
+        it_interval: TimeSpec::from_ns(timer.interval_ns),
+        it_value: TimeSpec::from_ns(remaining_ns),
     })
 }
 
@@ -136,14 +110,14 @@ pub fn set_posix_timer(
     new_value: ITimerSpec,
     absolute: bool,
 ) -> Option<()> {
-    let interval_ns = timespec_to_ns(new_value.it_interval)?;
-    let value_ns = timespec_to_ns(new_value.it_value)?;
+    let interval_ns = new_value.it_interval.to_ns()?;
+    let value_ns = new_value.it_value.to_ns()?;
     let mut timers = POSIX_TIMERS.lock();
     let timer = timers.get_mut(&id)?;
     if timer.owner_pid != owner_pid {
         return None;
     }
-    let now_ns = clock_now_ns(timer.clock_id);
+    let now_ns = clock_now_ns(timer.clock_id as usize)? as u128;
     timer.interval_ns = interval_ns;
     timer.expires_ns = if value_ns == 0 {
         None
@@ -177,7 +151,10 @@ pub fn check_posix_timers() {
             let Some(deadline) = timer.expires_ns else {
                 continue;
             };
-            let now_ns = clock_now_ns(timer.clock_id);
+            let Some(now_ns) = clock_now_ns(timer.clock_id as usize) else {
+                continue;
+            };
+            let now_ns = now_ns as u128;
             if deadline > now_ns {
                 continue;
             }
@@ -202,7 +179,9 @@ pub fn check_posix_timers() {
             continue;
         };
         let tasks = if timer.notify == SIGEV_THREAD_ID {
-            tid2task(timer.target_tid).into_iter().collect::<alloc::vec::Vec<_>>()
+            tid2task(timer.target_tid)
+                .into_iter()
+                .collect::<alloc::vec::Vec<_>>()
         } else if let Some(process) = get_process(timer.owner_pid) {
             TID2TCB
                 .exclusive_access()
@@ -215,7 +194,7 @@ pub fn check_posix_timers() {
         };
 
         for task in tasks {
-            queue_timer_signal(task, signal);
+            task.queue_signal(signal);
             if timer.notify == SIGEV_THREAD_ID {
                 break;
             }

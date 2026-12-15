@@ -36,10 +36,6 @@ pub struct Tms {
     pub tms_cstime: usize, // 子进程内核态时间
 }
 
-const CLOCK_REALTIME: usize = 0;
-const CLOCK_MONOTONIC: usize = 1;
-const CLOCK_REALTIME_COARSE: usize = 5;
-const CLOCK_MONOTONIC_COARSE: usize = 6;
 fn clock_adj_has_invalid_mode_bits(modes: u32) -> bool {
     let allowed = CLOCK_ADJ_ALLOWED_MODES | ADJ_OFFSET_SINGLESHOT | ADJ_OFFSET_SS_READ;
     modes & !allowed != 0
@@ -58,40 +54,12 @@ fn clock_adj_result_from_status(status: i32) -> isize {
     }
 }
 
-pub(super) fn current_wallclock_ns() -> i64 {
-    crate::timer::current_realtime_ns()
-}
-
-fn timespec_to_ns(ts: &TimeSpec) -> Option<usize> {
-    ts.tv_sec
-        .checked_mul(1_000_000_000)
-        .and_then(|sec_ns| sec_ns.checked_add(ts.tv_nsec))
-}
-
-fn ns_to_timespec(ns: usize) -> TimeSpec {
-    TimeSpec {
-        tv_sec: ns / 1_000_000_000,
-        tv_nsec: ns % 1_000_000_000,
-    }
-}
-
-fn clock_now_ns(clock_id: usize) -> usize {
-    match clock_id {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => current_wallclock_ns() as usize,
-        CLOCK_MONOTONIC | CLOCK_MONOTONIC_COARSE | _ => monotonic_now_ns(),
-    }
-}
-
-fn monotonic_now_ns() -> usize {
-    get_time_us().saturating_mul(1_000)
-}
-
-/// nanosleep 核心实现：忙等 + 信号中断检测
+/// 按单调时钟阻塞，收到信号时返回剩余时间。
 fn nanosleep_impl(req: &TimeSpec, rem: *mut TimeSpec) -> isize {
-    let start_ns = clock_now_ns(CLOCK_MONOTONIC);
+    let start_ns = monotonic_now_ns();
     let mm = current_user_mm();
 
-    let duration_ns = if let Some(ns) = timespec_to_ns(req) {
+    let duration_ns = if let Some(ns) = req.checked_ns() {
         ns
     } else {
         return EINVAL.as_isize();
@@ -104,7 +72,7 @@ fn nanosleep_impl(req: &TimeSpec, rem: *mut TimeSpec) -> isize {
         start_ns,
         duration_ns
     );
-    while clock_now_ns(CLOCK_MONOTONIC) < deadline_ns {
+    while monotonic_now_ns() < deadline_ns {
         //   1. 检查是否有未屏蔽的信号到来
         let task = current_task().unwrap();
         let (raw, blocked) = task.pending_and_mask();
@@ -114,12 +82,12 @@ fn nanosleep_impl(req: &TimeSpec, rem: *mut TimeSpec) -> isize {
         if pending != 0 {
             //   2. 如果有信号，必须提早醒来 (Interrupted system call)
             // 计算还剩下多少时间没睡完
-            let now_ns = clock_now_ns(CLOCK_MONOTONIC);
+            let now_ns = monotonic_now_ns();
             let rem_ns = deadline_ns.saturating_sub(now_ns);
 
             // 如果用户传入了 rem 指针，把剩下的时间写进去
             if rem as usize != 0 {
-                if write_user(&mm, rem, ns_to_timespec(rem_ns)).is_err() {
+                if write_user(&mm, rem, TimeSpec::from_ns(rem_ns as u128)).is_err() {
                     return EFAULT.as_isize();
                 }
             }

@@ -72,7 +72,7 @@ pub fn sys_futex(
                 // 因此 realtime 绝对时间须先换算为相对剩余时间。
                 let deadline_us = if cmd == FUTEX_WAIT_BITSET {
                     if (op & FUTEX_CLOCK_REALTIME) != 0 {
-                        let now_us = (current_wallclock_ns() / 1_000) as usize;
+                        let now_us = (current_realtime_ns() / 1_000) as usize;
                         get_time_us().saturating_add(timeout_us.saturating_sub(now_us))
                     } else {
                         timeout_us

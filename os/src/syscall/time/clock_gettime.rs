@@ -5,23 +5,11 @@ pub fn sys_clock_gettime(clock_id: usize, tp: *mut TimeSpec) -> isize {
     if tp as usize == 0 {
         return EFAULT.as_isize();
     }
-    let (sec, nsec) = match clock_id {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => {
-            let total_ns = current_wallclock_ns() as usize;
-            (total_ns / 1_000_000_000, total_ns % 1_000_000_000)
-        }
-        CLOCK_MONOTONIC | CLOCK_MONOTONIC_COARSE => {
-            // 默认：返回系统运行时间 (Uptime)
-            let total_us = get_time_us();
-            (total_us / 1_000_000, (total_us % 1_000_000) * 1_000)
-        }
-        _ => return EINVAL.as_isize(),
+    let Some(now) = clock_now_ns(clock_id) else {
+        return EINVAL.as_isize();
     };
     let mm = current_user_mm();
-    let time_spec = TimeSpec {
-        tv_sec: sec,
-        tv_nsec: nsec,
-    };
+    let time_spec = TimeSpec::from_ns(now as u128);
     if write_user(&mm, tp, time_spec).is_err() {
         return EFAULT.as_isize();
     }

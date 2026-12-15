@@ -8,7 +8,7 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     // gettimeofday 返回自 Unix epoch 起的 CLOCK_REALTIME，而不是开机后的
     // CLOCK_MONOTONIC。两者混用会让两次 date +%s%3N 的差值接近整个 Unix
     // 时间戳（约 1.8e12 ms），并破坏 glibc 的日期换算。
-    let total_ns = current_wallclock_ns();
+    let total_ns = current_realtime_ns();
     let sec = (total_ns / 1_000_000_000) as usize;
     let usec = ((total_ns % 1_000_000_000) / 1_000) as usize;
     let mm = current_user_mm();

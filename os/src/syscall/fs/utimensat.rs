@@ -1,5 +1,5 @@
 use super::*;
-use crate::{syscall::time::current_wallclock_ns, timer::TimeSpec};
+use crate::{timer::current_realtime_ns, timer::TimeSpec};
 
 pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usize) -> isize {
     let task = current_task().unwrap();
@@ -35,7 +35,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
     };
     const UTIME_NOW: usize = 0x3fff_ffff;
     const UTIME_OMIT: usize = 0x3fff_fffe;
-    let ns = current_wallclock_ns() as usize;
+    let ns = current_realtime_ns() as usize;
     let now = TimeSpec {
         tv_sec: ns / 1_000_000_000,
         tv_nsec: ns % 1_000_000_000,

@@ -2,7 +2,7 @@
 
 use core::cmp::Ordering;
 
-use crate::arch::timer::get_time_us;
+use crate::timer::monotonic_now_ns;
 use crate::process::scheduler::processor::{current_task, schedule};
 use crate::process::scheduler::runqueue::wake_up_task;
 use crate::process::{TaskContext, TaskStatus, TaskStruct};
@@ -102,10 +102,6 @@ impl SleepQueue {
 
 lazy_static! {
     static ref SLEEP_QUEUE: MPSafeCell<SleepQueue> = MPSafeCell::new(SleepQueue::new());
-}
-
-fn monotonic_now_ns() -> usize {
-    get_time_us().saturating_mul(1_000)
 }
 
 pub(crate) fn register_sleep_task(deadline_ns: usize, task: Arc<TaskStruct>) {

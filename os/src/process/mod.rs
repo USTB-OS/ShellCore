@@ -27,6 +27,6 @@ pub use timer::{
     PosixTimer,
 };
 
-pub use init::{add_initproc, INITTASK};
+pub use init::INITTASK;
 pub use registry::{add_task, get_process, list_pids, tid2task};
 pub use task::exit::{exit_current_and_run_next, IDLE_PID};

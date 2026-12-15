@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub(crate) mod hart;
 
 #[cfg(target_arch = "riscv64")]
 pub mod riscv;

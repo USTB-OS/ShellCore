@@ -210,7 +210,7 @@ lazy_static! {
     pub static ref INITTASK: Arc<TaskStruct> = { TaskStruct::init_proc(&INITPROC_DATA.bytes) };
 }
 
-pub fn add_timer_worker() {
+fn add_timer_worker() {
     let worker_task = TaskStruct::new_kernel_worker(
         crate::process::task::worker::timer_kernel_worker,
         SCHED_IDLE,
@@ -219,14 +219,14 @@ pub fn add_timer_worker() {
     info!("add_timer_worker: pid={}", worker_task.getpid());
 }
 
-pub fn add_net_worker() {
+fn add_net_worker() {
     let worker_task =
         TaskStruct::new_kernel_worker(crate::process::task::worker::net_kernel_worker, SCHED_IDLE);
     add_task(worker_task.clone());
     info!("add_net_worker: pid={}", worker_task.getpid());
 }
 
-pub fn add_console_worker() {
+fn add_console_worker() {
     let worker_task = TaskStruct::new_kernel_worker(
         crate::process::task::worker::console_kernel_worker,
         SCHED_IDLE,
@@ -235,7 +235,7 @@ pub fn add_console_worker() {
     info!("add_console_worker: pid={}", worker_task.getpid());
 }
 
-pub fn add_writeback_worker() {
+fn add_writeback_worker() {
     let worker_task = TaskStruct::new_kernel_worker(
         crate::process::task::worker::writeback_kernel_worker,
         SCHED_IDLE,
@@ -244,7 +244,19 @@ pub fn add_writeback_worker() {
     info!("add_writeback_worker: pid={}", worker_task.getpid());
 }
 
-pub fn add_initproc() {
+fn add_initproc() {
     add_task(INITTASK.clone());
     info!("add_initproc: pid={}", INITTASK.getpid());
+}
+
+/// PID 1 必须先于内核工作线程取得进程号。
+pub(crate) fn start_tasks() {
+    add_initproc();
+    add_timer_worker();
+    #[cfg(not(initproc = "default"))]
+    {
+        add_net_worker();
+        add_console_worker();
+        add_writeback_worker();
+    }
 }

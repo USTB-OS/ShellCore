@@ -21,7 +21,7 @@ use crate::net::SOCKET_SET;
 use crate::net::SOCKET_WAIT_QUEUES;
 use crate::sync::MPSafeCell;
 use crate::sync::WaitQueue;
-use crate::AtomicBool;
+use core::sync::atomic::AtomicBool;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;

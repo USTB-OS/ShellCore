@@ -108,7 +108,7 @@ pub fn current_user_asid() -> usize {
     asid
 }
 
-pub fn run_tasks() {
+pub fn run_tasks() -> ! {
     let hart_id = get_hart_id();
     // The RISC-V kernel trap vector is diagnostic-only and cannot return to
     // the interrupted instruction. Keep SIE disabled while the scheduler is

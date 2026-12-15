@@ -46,10 +46,10 @@ pub fn is_fifo_mode(mode: u32) -> bool {
 	(mode & S_IFMT) == S_IFIFO
 }
 
-pub fn create_fifo_in_dentry(parent: &Arc<Dentry>, name: String, mode: u32) -> Arc<Dentry> {
-	let dentry = create_file_in_dentry(parent, name, mode);
+pub fn create_fifo_in_dentry(parent: &Arc<Dentry>, name: String, mode: u32) -> Result<Arc<Dentry>, Errno> {
+	let dentry = create_file_in_dentry(parent, name, mode)?;
 	ensure_named_pipe(dentry.inode.get_stat().ino);
-	dentry
+	Ok(dentry)
 }
 
 pub fn open_fifo_file(inode: &OSInode, readable: bool, writable: bool) -> Arc<dyn File> {

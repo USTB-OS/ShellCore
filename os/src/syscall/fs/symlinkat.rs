@@ -50,8 +50,10 @@ pub fn sys_symlinkat(target: *const u8, newdirfd: isize, linkpath: *const u8) ->
     };
 
     // 检查目标是否已存在
-    if start_dentry.find_tree(&linkpath_str, false).is_ok() {
-        return EEXIST.as_isize();
+    match start_dentry.find_tree(&linkpath_str, false) {
+        Ok(_) => return EEXIST.as_isize(),
+        Err(ENOENT) => {}
+        Err(err) => return err.as_isize(),
     }
 
     // 解析父目录和文件名
@@ -60,7 +62,7 @@ pub fn sys_symlinkat(target: *const u8, newdirfd: isize, linkpath: *const u8) ->
 
     let parent_dentry = match start_dentry.find_tree(&parent_path_str, true) {
         Ok(d) => d,
-        Err(_) => return ENOENT.as_isize(),
+        Err(err) => return err.as_isize(),
     };
 
     let _namespace_guard = parent_dentry.namespace_lock.lock();
@@ -71,16 +73,16 @@ pub fn sys_symlinkat(target: *const u8, newdirfd: isize, linkpath: *const u8) ->
     }
     // 通过父目录的 inode 创建符号链接
     //warn!("parent_path_str={}, name={}, target_str={}", parent_dentry.inode.type_name(), name, target_str);
-    if let Some(symlink_inode) = parent_dentry.inode.create_symlink(&name, &target_str) {
-        // Match the lockless lookup order: remove a prior miss before making
-        // the new positive dentry visible.
-        parent_dentry.invalidate_negative_child_locked(&name);
-        // 将新创建的 Inode 挂到 VFS 树
-        let mut children = parent_dentry.children.lock();
-        let new_dentry = Dentry::new(name.clone(), symlink_inode, Arc::downgrade(&parent_dentry));
-        children.insert(name, new_dentry);
-        0
-    } else {
-        EACCES.as_isize()
-    }
+    let symlink_inode = match parent_dentry.inode.create_symlink(&name, &target_str) {
+        Ok(inode) => inode,
+        Err(err) => return err.as_isize(),
+    };
+    // Match the lockless lookup order: remove a prior miss before making
+    // the new positive dentry visible.
+    parent_dentry.invalidate_negative_child_locked(&name);
+    // 将新创建的 Inode 挂到 VFS 树
+    let mut children = parent_dentry.children.lock();
+    let new_dentry = Dentry::new(name.clone(), symlink_inode, Arc::downgrade(&parent_dentry));
+    children.insert(name, new_dentry);
+    0
 }

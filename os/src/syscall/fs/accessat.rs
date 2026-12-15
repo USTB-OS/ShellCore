@@ -41,24 +41,24 @@ pub fn sys_accessat(dirfd: isize, path: *const u8, mode: u32, _flags: u32) -> is
         }
     };
 
-    if let Some(os_inode) = open_file(start_dentry, path_str.as_str(), OpenFlags::RDONLY, 0) {
-        if mode == 0 {
-            return 0;
-        }
-        let stat = os_inode.inode().get_stat();
-        let file_mode = stat.mode & 0o777;
-        if (mode & 4) != 0 && (file_mode & 0o444) == 0 {
-            return EACCES.as_isize();
-        }
-
-        if (mode & 2) != 0 && (file_mode & 0o222) == 0 {
-            return EACCES.as_isize();
-        }
-        if (mode & 1) != 0 && (file_mode & 0o111) == 0 {
-            return EACCES.as_isize();
-        }
-        0
-    } else {
-        ENOENT.as_isize() // 文件不存在
+    let os_inode = match open_file(start_dentry, path_str.as_str(), OpenFlags::RDONLY, 0) {
+        Ok(inode) => inode,
+        Err(err) => return err.as_isize(),
+    };
+    if mode == 0 {
+        return 0;
     }
+    let stat = os_inode.inode().get_stat();
+    let file_mode = stat.mode & 0o777;
+    if (mode & 4) != 0 && (file_mode & 0o444) == 0 {
+        return EACCES.as_isize();
+    }
+
+    if (mode & 2) != 0 && (file_mode & 0o222) == 0 {
+        return EACCES.as_isize();
+    }
+    if (mode & 1) != 0 && (file_mode & 0o111) == 0 {
+        return EACCES.as_isize();
+    }
+    0
 }

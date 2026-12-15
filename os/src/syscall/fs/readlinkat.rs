@@ -49,9 +49,7 @@ pub fn sys_readlinkat(_dirfd: isize, _path: *const u8, _buf: *mut u8, _len: usiz
     // 查找路径对应的 dentry
     let link_dentry = match base_dentry.find_tree(&path_str, false) {
         Ok(d) => d,
-        Err(0) => return ELOOP.as_isize(),
-        Err(1) => return ENOTDIR.as_isize(),
-        Err(_) => return ENOENT.as_isize(),
+        Err(err) => return err.as_isize(),
     };
     // 文件类型检查
     let st = link_dentry.inode.get_stat();
@@ -78,7 +76,10 @@ pub fn sys_readlinkat(_dirfd: isize, _path: *const u8, _buf: *mut u8, _len: usiz
             break;
         }
         let take = core::cmp::min(seg.len(), copy_len - copied);
-        let read_len = link_dentry.inode.read_at(copied, &mut seg[..take]);
+        let read_len = match link_dentry.inode.read_at(copied, &mut seg[..take]) {
+            Ok(n) => n,
+            Err(err) => return partial_io(copied, err),
+        };
         copied += read_len;
         if read_len != take {
             break;

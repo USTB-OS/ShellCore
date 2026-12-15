@@ -94,15 +94,10 @@ impl File for UserPageFaultInfo {
     /// 获取文件权限信息
     fn get_perm(&self) -> PermStat{
         PermStat {
-            mode: FileMode::from_bits_truncate(0o444), // 只读权限
+            mode: crate::auth::FileMode::from_bits_truncate(0o444), // 只读权限
             uid: 0,
             gid: 0,
         }
-    }
-    /// 修改权限，返回是否成功
-    fn set_perm(&self, perm: PermStat) -> bool {
-        // 默认不允许修改权限
-        false
     }
     /// get the stat of the file
     fn get_stat(&self) -> super::Stat {
@@ -146,14 +141,6 @@ impl File for UserPageFaultInfo {
 
     fn as_any(&self) -> &dyn Any {
         self
-    }
-    fn set_time(&self, _atime: &TimeSpec, _mtime: &TimeSpec) -> isize {
-        0
-    }
-    // 获取该文件指定页偏移的物理页号。
-    // 如果没有，文件内部负责分配一个并存起来。
-    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
-        None // 默认不支持
     }
     fn ioctl(&self, request: u32, argp: usize, mm: &crate::mm::MemorySet) -> isize {
         match request {

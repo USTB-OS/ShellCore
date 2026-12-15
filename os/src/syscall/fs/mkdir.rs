@@ -26,19 +26,11 @@ pub fn sys_mkdir(path: *const u8, _mode: u32) -> isize {
     };
 
     // 目标存在
-    if start.find_tree(&path, true).is_ok() {
-        return EEXIST.as_isize();
+    match start.find_tree(&path, true) {
+        Ok(_) => return EEXIST.as_isize(),
+        Err(ENOENT) => {}
+        Err(err) => return err.as_isize(),
     }
 
-    // 父目录不存在
-    let parent = parent_path(&path);
-    if start.find_tree(&parent, true).is_err() {
-        return ENOENT.as_isize();
-    }
-
-    if let Some(_) = make_dir(path.as_str(), _mode) {
-        0
-    } else {
-        EACCES.as_isize() // 权限不足
-    }
+    make_dir(&start, &path, _mode).map_or_else(|err| err.as_isize(), |_| 0)
 }

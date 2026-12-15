@@ -25,6 +25,6 @@ pub fn sys_chroot(path: usize) -> isize {
             *fs = crate::task::fs::FsStruct::new(root.clone(), root);
             0
         }
-        Err(_) => ENOENT.as_isize(),
+        Err(err) => err.as_isize(),
     }
 }

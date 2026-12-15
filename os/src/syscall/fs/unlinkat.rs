@@ -61,9 +61,7 @@ pub fn sys_unlinkat(dirfd: isize, path: *const u8, flags: usize) -> isize {
     let name = file_name(&path_str);
     let parent = match base_dir.find_tree(&parent_path_str, true) {
         Ok(parent) => parent,
-        Err(0) => return ELOOP.as_isize(),
-        Err(1) => return ENOTDIR.as_isize(),
-        Err(_) => return ENOENT.as_isize(),
+        Err(err) => return err.as_isize(),
     };
     // 检查父目录权限：
     // - 写权限(w)：unlink 本质是修改目录条目
@@ -84,8 +82,9 @@ pub fn sys_unlinkat(dirfd: isize, path: *const u8, flags: usize) -> isize {
     // This is the current lower binding for `name`, not a dentry observed
     // before acquiring `namespace_lock`. `find_lower_child_locked` also
     // refreshes a missing lower positive cache entry if necessary.
-    let Some(target) = parent.find_lower_child_locked(&name) else {
-        return ENOENT.as_isize();
+    let target = match parent.find_lower_child_locked(&name) {
+        Ok(target) => target,
+        Err(err) => return err.as_isize(),
     };
     let stat = target.inode.get_stat();
     let is_dir = (stat.mode & 0o040000) != 0;
@@ -96,45 +95,42 @@ pub fn sys_unlinkat(dirfd: isize, path: *const u8, flags: usize) -> isize {
     if !is_dir && removing_dir {
         return ENOTDIR.as_isize();
     }
-    if removing_dir && !target.inode.directory_is_empty() {
-        return ENOTEMPTY.as_isize();
+    if removing_dir {
+        match target.inode.directory_is_empty() {
+            Ok(true) => {}
+            Ok(false) => return ENOTEMPTY.as_isize(),
+            Err(err) => return err.as_isize(),
+        }
     }
 
-    // 尝试删除
-    if let Some(inode_id) = parent.inode.delete_dir_entry(&name) {
-        // All kernel namespace mutations of this parent share the lock, so a
-        // mismatch signals a lower filesystem operation that bypassed the VFS
-        // lock. Do not mark an unrelated cached dentry unlinked.
-        if inode_id as u64 != target.inode.ino() {
-            error!(
-                "kernel:pid[{}] unlink '{}' removed inode {} but resolved inode {}",
-                task.getpid(),
-                name,
-                inode_id,
-                target.inode.ino(),
-            );
-            parent.children.lock().remove(&name);
-            parent.invalidate_negative_child_locked(&name);
-            return EIO.as_isize();
-        }
-        if removing_dir {
-            // Drop the directory's implicit '.' link and the parent's link
-            // contributed by the child's implicit '..'.
-            target.inode.dec_link_count();
-            parent.inode.dec_link_count();
-            target.inode.directory_unlinked();
-        }
-        target.mark_unlinked();
+    let inode_id = match parent.inode.delete_dir_entry(&name) {
+        Ok(id) => id,
+        Err(err) => return err.as_isize(),
+    };
+    // All kernel namespace mutations of this parent share the lock, so a
+    // mismatch signals a lower filesystem operation that bypassed the VFS
+    // lock. Do not mark an unrelated cached dentry unlinked.
+    if inode_id != target.inode.ino() {
+        error!(
+            "kernel:pid[{}] unlink '{}' removed inode {} but resolved inode {}",
+            task.getpid(),
+            name,
+            inode_id,
+            target.inode.ino(),
+        );
         parent.children.lock().remove(&name);
         parent.invalidate_negative_child_locked(&name);
-        return 0;
-    } else {
-        // 驱动引起的删除不成功
-        error!(
-            "kernel:pid[{}] VFS failed to delete '{}'. Underlay FS returned None.",
-            task.getpid(),
-            name
-        );
-        return EACCES.as_isize();
+        return EIO.as_isize();
     }
+    if removing_dir {
+        // Drop the directory's implicit '.' link and the parent's link
+        // contributed by the child's implicit '..'.
+        target.inode.dec_link_count();
+        parent.inode.dec_link_count();
+        target.inode.directory_unlinked();
+    }
+    target.mark_unlinked();
+    parent.children.lock().remove(&name);
+    parent.invalidate_negative_child_locked(&name);
+    0
 }

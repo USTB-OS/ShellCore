@@ -5,6 +5,7 @@
 //! 紧接着就可以通过mount挂载该loop设备到主文件系统的一个目录下了，我们就可以正常访问该镜像中的内容，
 //! 就像访问一个文件系统一样。
 
+use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use crate::sync::MPSafeCell;
@@ -110,16 +111,25 @@ pub struct LoopDevice {
 
 impl BlockDevice for LoopDevice {
     fn read_block(&self, block_id: usize, buf: &mut [u8]) {
-        self.inner.exclusive_access().read_at(block_id, buf);
+        self.raw_read_block(block_id, buf);
     }
     fn write_block(&self, block_id: usize, buf: &[u8]) {
-        self.inner.exclusive_access().write_at(block_id, buf);
+        self.raw_write_block(block_id, buf);
     }
     fn raw_read_block(&self, block_id: usize, buf: &mut [u8]) {
-        self.inner.exclusive_access().raw_read_at(block_id, buf);
+        let result = block_id.checked_mul(buf.len()).ok_or(Errno::EFBIG)
+            .and_then(|offset| self.read_at(offset, buf));
+        if result != Ok(buf.len()) {
+            error!("loop block read failed: {:?}", result);
+            buf.fill(0);
+        }
     }
     fn raw_write_block(&self, block_id: usize, buf: &[u8]) {
-        self.inner.exclusive_access().raw_write_at(block_id, buf);
+        let result = block_id.checked_mul(buf.len()).ok_or(Errno::EFBIG)
+            .and_then(|offset| self.write_at(offset, buf));
+        if result != Ok(buf.len()) {
+            error!("loop block write failed: {:?}", result);
+        }
     }
 }
 
@@ -146,35 +156,29 @@ impl LoopDeviceInner {
             self.size = 0;
         }
     }
-    fn read_at(&self, block_id: usize ,buf: &mut [u8]) -> usize {
-        let size = buf.len();
-        debug_assert_eq!(size, 512, "Block size should strictly matching disk sector size");
-        let file_size = self.backing_file.as_ref().unwrap().get_size();
-        let actural_offset = self.offset + block_id * size;
-        if actural_offset >= file_size {
-            return 0; // 超出文件大小，返回0字节
-        }
-        self.backing_file.as_ref().unwrap().read_at(actural_offset, buf)
-    }
-    fn write_at(&self, block_id: usize, buf: &[u8]) -> usize {
-        let size = buf.len();
-        debug_assert_eq!(size, 512, "Block size should strictly matching disk sector size");
-        let actural_offset = self.offset + block_id * size;
-        let file_size = self.backing_file.as_ref().unwrap().get_size();
-        if actural_offset >= file_size {
-            // 本来可以直接报错返回，但将错误处理交给底层一级的文件系统驱动
-        }
-        self.backing_file.as_ref().unwrap().write_at(actural_offset, buf)
-    }
-    fn raw_read_at(&self, block_id: usize ,buf: &mut [u8]) -> usize {
-        self.read_at(block_id, buf)
-    }
-    fn raw_write_at(&self, block_id: usize, buf: &[u8]) -> usize {
-        self.write_at(block_id, buf)
-    }
+
 }
 
 impl VfsInode for LoopDevice {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+        let inner = self.inner.exclusive_access();
+        // Loop 设备本身无存储，转发到 backing file 的缓存路径
+        let file = inner.backing_file.clone().ok_or(Errno::ENXIO)?;
+        let offset = inner.offset.checked_add(offset).ok_or(Errno::EFBIG)?;
+        drop(inner);
+        file.read_at(offset, buf)
+    }
+    fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, Errno> {
+        let inner = self.inner.exclusive_access();
+        // Loop 设备本身无存储，转发到 backing file 的缓存路径
+        let file = inner.backing_file.clone().ok_or(Errno::ENXIO)?;
+        let offset = inner.offset.checked_add(offset).ok_or(Errno::EFBIG)?;
+        drop(inner);
+        file.write_at(offset, buf)
+    }
+}
+
+impl InodeMetadata for LoopDevice {
     fn get_size(&self) -> usize {
         let inner = self.inner.exclusive_access();
         if let Some(ref bf) = inner.backing_file {
@@ -184,25 +188,6 @@ impl VfsInode for LoopDevice {
         }
     }
     fn ino(&self) -> u64 { self.ino }
-    fn set_time(&self, _atime: &TimeSpec, _mtime: &TimeSpec) -> isize {
-        -1 // 不支持设置时间
-    }
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        let inner = self.inner.exclusive_access();
-        // Loop 设备本身无存储，转发到 backing file 的缓存路径
-        inner.backing_file.as_ref().unwrap().read_at(inner.offset + offset, buf)
-    }
-    fn raw_write_at(&self, offset: usize, buf: &[u8]) -> usize {
-        let inner = self.inner.exclusive_access();
-        // Loop 设备本身无存储，转发到 backing file 的缓存路径
-        inner.backing_file.as_ref().unwrap().write_at(inner.offset + offset, buf)
-    }
-    fn create_dir(&self, name: &str, mode: u32) -> Option<Arc<dyn VfsInode>> {
-        None // Loop设备不支持创建目录
-    }
-    fn create_file(&self, name: &str, mode: u32) -> Option<Arc<dyn VfsInode>> {
-        None // Loop设备不支持创建文件
-    }
     fn get_stat(&self) -> crate::fs::Stat {
         crate::fs::Stat {
             ino: self.ino,
@@ -219,10 +204,11 @@ impl VfsInode for LoopDevice {
         stx.stx_size = self.get_size() as u64;
         stx
     }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for LoopDevice {}
+
+impl InodePages for LoopDevice {}
 
 // 创建一个Loop设备，参数包括：指向Loop设备的文件、Loop设备在文件中的偏移量、Loop设备的大小
 pub fn create_loop_device(backing_file: Option<Arc<dyn VfsInode>>, offset: usize, size: usize) -> Arc<LoopDevice> {
@@ -260,13 +246,13 @@ impl LoopControlInode {
 }
 
 impl VfsInode for LoopControlInode {
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> { Ok(0) }
+    fn write_at(&self, _offset: usize, buf: &[u8]) -> Result<usize, Errno> { Ok(buf.len()) }
+}
+
+impl InodeMetadata for LoopControlInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
-    fn set_time(&self, _atime: &crate::fs::TimeSpec, _mtime: &crate::fs::TimeSpec) -> isize { 0 }
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, buf: &[u8]) -> usize { buf.len() }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
     fn get_stat(&self) -> crate::fs::Stat {
         crate::fs::Stat {
             ino: self.ino,
@@ -281,7 +267,8 @@ impl VfsInode for LoopControlInode {
         stx.stx_blksize = 512;
         stx
     }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for LoopControlInode {}
+
+impl InodePages for LoopControlInode {}

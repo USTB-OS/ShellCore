@@ -358,8 +358,9 @@ impl MapArea {
 
         let frame = if self.page_cache_cow {
             match file.get_file_page(file_page_offset) {
-                Some(cache) => cache.lock().frame.clone(),
-                None => {
+                Ok(Some(cache)) => cache.lock().frame.clone(),
+                Err(_) => return false,
+                Ok(None) => {
                     // A sparse hole is zero-filled but must not force ext4 to
                     // allocate a block.  Keep this zero page private; a later
                     // write will take the ordinary COW path.
@@ -370,7 +371,7 @@ impl MapArea {
                 }
             }
         } else {
-            let Some(cache) = file.get_shared_page(file_page_offset) else {
+            let Ok(cache) = file.get_shared_page(file_page_offset) else {
                 return false;
             };
             let frame = cache.lock().frame.clone();

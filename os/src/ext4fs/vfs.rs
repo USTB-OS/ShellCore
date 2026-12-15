@@ -4,7 +4,8 @@ use super::Ext4FS;
 use super::{block_modify_inode, block_modify_inode_raw};
 use crate::ext4fs::BLOCK_SZ;
 use crate::fs::TimeSpec;
-use crate::fs::{LookupOutcome, RenameError, VfsInode};
+use crate::fs::VfsInode;
+use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
 use crate::syscall::errno::Errno;
 use crate::syscall::fs::Statfs;
 use alloc::sync::Arc;
@@ -34,40 +35,8 @@ fn initialize_new_inode(fs: &Arc<Ext4FS>, inode_id: u32, mode: u32, links: u16) 
     });
 }
 
-impl VfsInode for Ext4Inode {
-    fn find(&self, name: &str) -> Option<Arc<dyn VfsInode>> {
-        if !self.is_dir() {
-            return None;
-        }
-        self.lookup_dir_entry(name)
-            .map(|(inode_id, _)| self.fs.get_inode(inode_id) as Arc<dyn VfsInode>)
-    }
-
-    fn find_with_outcome(&self, name: &str) -> LookupOutcome {
-        if !self.is_dir() {
-            return LookupOutcome::Missing;
-        }
-        match self.lookup_dir_entry_checked(name) {
-            Ok(Some((inode_id, _))) => {
-                LookupOutcome::Found(self.fs.get_inode(inode_id) as Arc<dyn VfsInode>)
-            }
-            Ok(None) => LookupOutcome::Missing,
-            Err(()) => LookupOutcome::Failed,
-        }
-    }
-
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        Ext4Inode::raw_read_at(self, offset, buf)
-    }
-
-    fn raw_write_at(&self, offset: usize, buf: &[u8]) -> usize {
-        let _write_guard = self.write_lock.lock();
-        let _block_map_guard = self.block_map_lock.lock();
-        let written = self.raw_write_at(offset, buf); // 调用 Ext4Inode 的底层磁盘写入
-        written
-    }
-
-    fn get_shared_page(&self, logical_block: usize) -> Option<Arc<crate::fs::PageCache>> {
+impl Ext4Inode {
+    fn writable_page(&self, logical_block: usize) -> Result<Arc<crate::fs::PageCache>, Errno> {
         let _block_map_guard = self.block_map_lock.lock();
         let uses_extents =
             self.with_disk_inode(|disk_inode| disk_inode.i_flags & EXT4_EXTENTS_FL != 0);
@@ -78,19 +47,20 @@ impl VfsInode for Ext4Inode {
         if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER
             .get_cached_file_page(self.inode_id as u64, logical_block)
         {
-            return Some(cache);
+            return Ok(cache);
         }
 
-        let mut physical_block = self.find_physical_block(logical_block as u32);
+        let logical = u32::try_from(logical_block).map_err(|_| Errno::EFBIG)?;
+        let mut physical_block = self.find_physical_block(logical);
+        let mut frame = None;
         if physical_block == 0 {
+            frame = Some(crate::mm::frame_alloc(crate::mm::PageSize::Page4K).ok_or(Errno::ENOMEM)?);
             if !uses_extents {
-                // Newly created inodes can use classic direct blocks.  Match
-                // raw_write_at here instead of unconditionally treating
-                // i_block as an extent tree.
+                // 传统直接块仅支持前 12 个逻辑块。
                 if logical_block >= 12 {
-                    return None;
+                    return Err(Errno::EFBIG);
                 }
-                let new_block = self.fs.alloc_block()?;
+                let new_block = self.fs.alloc_block().ok_or(Errno::ENOSPC)?;
                 self.modify_disk_inode(|disk_inode| {
                     let base = logical_block * 4;
                     disk_inode.i_block[base..base + 4].copy_from_slice(&new_block.to_le_bytes());
@@ -98,73 +68,39 @@ impl VfsInode for Ext4Inode {
                 });
                 physical_block = new_block;
             } else {
-                let new_block = self.fs.alloc_block()?;
-                physical_block = match self.add_extent_entry(logical_block as u32, new_block) {
+                let new_block = self.fs.alloc_block().ok_or(Errno::ENOSPC)?;
+                physical_block = match self.add_extent_entry(logical, new_block) {
                     Some(block) => block,
                     None => {
                         self.fs.dealloc_block(new_block);
-                        return None;
+                        return Err(Errno::EIO);
                     }
                 };
             }
-            return Some(
-                crate::fs::SHARED_PAGE_CACHE_MANAGER.get_new_page_cache(
-                    self.inode_id as u64,
-                    logical_block,
-                    physical_block as u64,
-                    self.fs.block_dev.clone(),
-                ),
-            );
         }
-        Some(
-            crate::fs::SHARED_PAGE_CACHE_MANAGER
-                .get_page_cache(
-                    self.inode_id as u64,
-                    logical_block,
-                    physical_block as u64,
-                    self.fs.block_dev.clone(),
-                )
-                .0,
+        crate::fs::SHARED_PAGE_CACHE_MANAGER.get_page_cache(
+            self.inode_id as u64,
+            logical_block,
+            physical_block as u64,
+            self.fs.block_dev.clone(),
+            frame,
         )
     }
+}
 
-    fn get_file_page(&self, logical_block: usize) -> Option<Arc<crate::fs::PageCache>> {
-        let _block_map_guard = self.block_map_lock.lock();
-        if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER
-            .get_cached_file_page(self.inode_id as u64, logical_block)
-        {
-            return Some(cache);
-        }
-        let physical_block = self.find_physical_block(logical_block as u32);
-        if physical_block == 0 {
-            // A read-only executable mapping must not allocate an ext4 block
-            // merely because a sparse-file page is faulted in.
-            return None;
-        }
-        Some(
-            crate::fs::SHARED_PAGE_CACHE_MANAGER
-                .get_page_cache(
-                    self.inode_id as u64,
-                    logical_block,
-                    physical_block as u64,
-                    self.fs.block_dev.clone(),
-                )
-                .0,
-        )
-    }
-
+impl VfsInode for Ext4Inode {
     /// 带页缓存的读取
-    fn read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         if self.is_fast_symlink() {
-            return self.read_fast_symlink_at(offset, buf);
+            return Ok(self.read_fast_symlink_at(offset, buf));
         }
 
         let page_size = crate::PAGE_SIZE;
         let file_size = self.size_snapshot() as usize;
         if buf.is_empty() || offset >= file_size {
-            return 0;
+            return Ok(0);
         }
-        let read_end = core::cmp::min(offset + buf.len(), file_size);
+        let read_end = core::cmp::min(offset.saturating_add(buf.len()), file_size);
         let start_page = offset / page_size;
         let end_page = (read_end - 1) / page_size;
 
@@ -186,7 +122,13 @@ impl VfsInode for Ext4Inode {
             {
                 cache
             } else {
-                let physical_block = self.find_physical_block(page_idx as u32);
+                let Ok(logical) = u32::try_from(page_idx) else {
+                    if buf_offset == 0 {
+                        return Err(Errno::EFBIG);
+                    }
+                    break;
+                };
+                let physical_block = self.find_physical_block(logical);
                 if physical_block == 0 {
                     // Sparse-file holes read as zeroes. A read must never
                     // allocate blocks or mutate the extent tree.
@@ -194,14 +136,17 @@ impl VfsInode for Ext4Inode {
                     buf_offset += copy_len;
                     continue;
                 }
-                cache_manager
-                    .get_page_cache(
-                        self.inode_id as u64,
-                        page_idx,
-                        physical_block as u64,
-                        self.fs.block_dev.clone(),
-                    )
-                    .0
+                match cache_manager.get_page_cache(
+                    self.inode_id as u64,
+                    page_idx,
+                    physical_block as u64,
+                    self.fs.block_dev.clone(),
+                    None,
+                ) {
+                    Ok(cache) => cache,
+                    Err(err) if buf_offset == 0 => return Err(err),
+                    Err(_) => break,
+                }
             };
             let page = cache.lock();
             // clone FrameTracker：持有期间物理页不会被释放
@@ -210,22 +155,21 @@ impl VfsInode for Ext4Inode {
             buf[buf_offset..buf_offset + copy_len].copy_from_slice(src);
             buf_offset += copy_len;
         }
-        buf_offset
+        Ok(buf_offset)
     }
-
     /// 带页缓存的写入
-    fn write_at(&self, offset: usize, buf: &[u8]) -> usize {
+    fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, Errno> {
         let _write_guard = self.write_lock.lock();
         if buf.is_empty() {
-            return 0;
+            return Ok(0);
         }
 
-        if self.can_write_fast_symlink(offset + buf.len()) {
-            return self.raw_write_at(offset, buf);
+        let write_end = offset.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
+        if self.can_write_fast_symlink(write_end) {
+            return Ok(self.write_fast_symlink(offset, buf));
         }
 
         let page_size = crate::PAGE_SIZE;
-        let write_end = offset + buf.len();
         let start_page = offset / page_size;
         let end_page = (write_end - 1) / page_size;
 
@@ -241,12 +185,10 @@ impl VfsInode for Ext4Inode {
                 write_end - (page_idx * page_size + page_off),
             );
 
-            let Some(cache) = self.get_shared_page(page_idx) else {
-                error!(
-                    "VFS: failed to obtain page cache for inode {} page {} while writing",
-                    self.inode_id, page_idx,
-                );
-                break;
+            let cache = match self.writable_page(page_idx) {
+                Ok(cache) => cache,
+                Err(err) if buf_offset == 0 => return Err(err),
+                Err(_) => break,
             };
             let mut page = cache.lock();
             // clone FrameTracker：持有期间物理页不会被释放
@@ -267,19 +209,19 @@ impl VfsInode for Ext4Inode {
             });
         }
 
-        buf_offset
+        Ok(buf_offset)
     }
-
-    fn get_size(&self) -> usize {
-        self.size_snapshot() as usize
-    }
-
-    fn truncate(&self, len: usize) -> bool {
+    fn truncate(&self, len: usize) -> Result<(), Errno> {
         let _write_guard = self.write_lock.lock();
         let _block_map_guard = self.block_map_lock.lock();
         Ext4Inode::truncate(self, len)
     }
+}
 
+impl InodeMetadata for Ext4Inode {
+    fn get_size(&self) -> usize {
+        self.size_snapshot() as usize
+    }
     fn get_stat(&self) -> crate::fs::Stat {
         self.with_disk_inode(|disk_inode| crate::fs::Stat {
             dev: 0,
@@ -301,28 +243,123 @@ impl VfsInode for Ext4Inode {
     fn ino(&self) -> u64 {
         self.inode_id as u64
     }
-    fn create_file(&self, name: &str, mode: u32) -> Option<Arc<dyn VfsInode>> {
-        if !self.is_dir() {
-            return None;
+    fn dec_link_count(&self) {
+        self.fs.decrease_link_count(self.inode_id);
+    }
+    fn get_statx(&self) -> crate::fs::Statx {
+        self.with_disk_inode(|disk_inode| crate::fs::Statx {
+            stx_mask: 0,
+            stx_blksize: 512,
+            stx_attributes: 0,
+            stx_nlink: disk_inode.i_links_count as u32,
+            stx_uid: disk_inode.i_uid as u32,
+            stx_gid: disk_inode.i_gid as u32,
+            stx_mode: disk_inode.i_mode as u16,
+            stx_ino: self.inode_id as u64,
+            stx_size: self.size_snapshot(),
+            stx_blocks: disk_inode.i_blocks_lo as u64,
+            stx_attributes_mask: 0,
+            stx_atime: crate::fs::StatxTimestamp {
+                tv_sec: disk_inode.i_atime as i64,
+                tv_nsec: 0, // ext4 Inode 没有 atime 的纳秒部分
+                __reserved: 0,
+            },
+            stx_btime: crate::fs::StatxTimestamp {
+                tv_sec: 0, // ext4 Inode 没有 btime
+                tv_nsec: 0,
+                __reserved: 0,
+            },
+            stx_ctime: crate::fs::StatxTimestamp {
+                tv_sec: disk_inode.i_ctime as i64,
+                tv_nsec: 0, // ext4 Inode 没有 ctime 的纳秒部分
+                __reserved: 0,
+            },
+            stx_mtime: crate::fs::StatxTimestamp {
+                tv_sec: disk_inode.i_mtime as i64,
+                tv_nsec: 0, // ext4 Inode 没有 mtime 的纳秒部分
+                __reserved: 0,
+            },
+            stx_rdev_major: 0,
+            stx_rdev_minor: 0,
+            stx_dev_major: 0,
+            stx_dev_minor: 0,
+            ..Default::default()
+        })
+    }
+    fn set_perm(&self, perm: crate::auth::PermStat) -> Result<(), Errno> {
+        self.modify_disk_inode(|disk_inode| {
+            disk_inode.i_mode = perm.mode.bits() as u16;
+            disk_inode.i_uid = perm.uid as u16;
+            disk_inode.i_gid = perm.gid as u16;
+        });
+        Ok(())
+    }
+    fn set_time(&self, atime: &TimeSpec, mtime: &TimeSpec) -> Result<(), Errno> {
+        self.modify_disk_inode(|disk_inode| {
+            let old_atime = { disk_inode.i_atime };
+            let old_mtime = { disk_inode.i_mtime };
+            debug!("Ext4Inode::set_time: ino={}, old_atime={}, old_mtime={}, new_atime={}, new_mtime={}",
+                self.inode_id, old_atime, old_mtime, atime.tv_sec, mtime.tv_sec);
+            unsafe {
+                core::ptr::addr_of_mut!(disk_inode.i_atime).write_unaligned(atime.tv_sec as u32);
+                core::ptr::addr_of_mut!(disk_inode.i_mtime).write_unaligned(mtime.tv_sec as u32);
+            }
+        });
+        Ok(())
+    }
+    fn statfs(&self) -> Statfs {
+        // 拿到你定义的真实的超级块
+        let sb = &self.fs.superblock;
+
+        Statfs {
+            f_type: 0xEF53,                   // Ext4 的标准魔数
+            f_bsize: sb.block_size as u64,    // 动态获取块大小
+            f_blocks: sb.total_blocks as u64, // 动态获取总块数
+
+            // 临时设置为总块数的一半，实际应根据文件系统的使用情况计算
+            f_bfree: (sb.total_blocks / 2) as u64,
+            f_bavail: (sb.total_blocks / 2) as u64,
+
+            f_files: sb.total_inodes as u64, // 动态获取总 Inode 数
+            f_ffree: (sb.total_inodes / 2) as u64, // 同理，暂时给一半
+
+            f_fsid: [0, 0],
+            f_namelen: 255,
+            f_frsize: sb.block_size as u64,
+            f_flags: 0,
+            f_spare: [0; 4],
         }
-        // 1. 判断目录项
-        if self.find(name).is_some() {
-            return None;
+    }
+}
+
+impl InodeDirectory for Ext4Inode {
+    fn find(&self, name: &str) -> Result<Arc<dyn VfsInode>, Errno> {
+        if !self.is_dir() {
+            return Err(Errno::ENOTDIR);
+        }
+        let (id, _) = self.lookup_dir_entry_checked(name)?.ok_or(Errno::ENOENT)?;
+        Ok(self.fs.get_inode(id))
+    }
+    fn create_file(&self, name: &str, mode: u32) -> Result<Arc<dyn VfsInode>, Errno> {
+        match self.find(name) {
+            Ok(_) => return Err(Errno::EEXIST),
+            Err(Errno::ENOENT) => {}
+            Err(err) => return Err(err),
         }
         // 2. 分配 Inode_id
-        let new_inode_id = self.fs.alloc_inode()?;
+        let new_inode_id = self.fs.alloc_inode().ok_or(Errno::ENOSPC)?;
 
         // 3. 在磁盘上初始化该 Inode 结构
         initialize_new_inode(&self.fs, new_inode_id, mode, 1);
 
         // 4. 在父目录的数据块中写入目录项 (文件类型 1)
-        if !self.add_dir_entry(name, new_inode_id, 1) {
+        if let Err(err) = self.add_dir_entry(name, new_inode_id, 1) {
             block_modify_inode(&self.fs, new_inode_id, |disk_inode| {
                 disk_inode.i_mode = 0;
                 disk_inode.i_links_count = 0;
             });
             self.fs.dealloc_inode(new_inode_id);
-            return None;
+            return Err(err);
         }
 
         // 5. 更新父目录（当前 Inode）的元数据：确保 size 至少占用了1个块
@@ -332,36 +369,13 @@ impl VfsInode for Ext4Inode {
             }
         });
 
-        Some(self.fs.get_inode(new_inode_id))
+        Ok(self.fs.get_inode(new_inode_id))
     }
-
-    fn create_dir(&self, name: &str, mode: u32) -> Option<Arc<dyn VfsInode>> {
-        info!(
-            "VFS: Creating directory '{}' in inode {}",
-            name, self.inode_id
-        );
-        if !self.is_dir() {
-            println!(
-                "[ext4-create-dir] reject non-directory parent ino={} name={}",
-                self.inode_id, name
-            );
-            info!(
-                "VFS: create_dir failed - inode {} is not a directory",
-                self.inode_id
-            );
-            return None;
-        }
-        // 1. 判断目录项
-        if self.find(name).is_some() {
-            println!(
-                "[ext4-create-dir] existing entry parent ino={} name={}",
-                self.inode_id, name
-            );
-            info!(
-                "VFS: Directory '{}' already exists in inode {}",
-                name, self.inode_id
-            );
-            return None;
+    fn create_dir(&self, name: &str, mode: u32) -> Result<Arc<dyn VfsInode>, Errno> {
+        match self.find(name) {
+            Ok(_) => return Err(Errno::EEXIST),
+            Err(Errno::ENOENT) => {}
+            Err(err) => return Err(err),
         }
         // 2. 分配 Inode_id
         let Some(new_inode_id) = self.fs.alloc_inode() else {
@@ -369,7 +383,7 @@ impl VfsInode for Ext4Inode {
                 "[ext4-create-dir] inode allocation failed parent ino={} name={}",
                 self.inode_id, name
             );
-            return None;
+            return Err(Errno::ENOSPC);
         };
         info!(
             "VFS: Creating directory '{}' with inode id {}",
@@ -383,7 +397,7 @@ impl VfsInode for Ext4Inode {
                 disk_inode.i_links_count = 0;
             });
             self.fs.dealloc_inode(new_inode_id);
-            return None;
+            return Err(Errno::ENOSPC);
         };
         let new_inode = self.fs.get_inode(new_inode_id);
         let mut dir_buf = [0u8; BLOCK_SZ];
@@ -402,7 +416,7 @@ impl VfsInode for Ext4Inode {
                 disk_inode.i_links_count = 0;
             });
             self.fs.dealloc_inode(new_inode_id);
-            return None;
+            return Err(Errno::EIO);
         }
         if tail_size != 0 {
             let tail_off = BLOCK_SZ - tail_size;
@@ -432,7 +446,7 @@ impl VfsInode for Ext4Inode {
                 disk_inode.i_links_count = 0;
             });
             self.fs.dealloc_inode(new_inode_id);
-            return None;
+            return Err(Errno::EIO);
         }
         new_inode.modify_disk_inode(|disk_inode| {
             disk_inode.i_size_lo = BLOCK_SZ as u32;
@@ -440,18 +454,18 @@ impl VfsInode for Ext4Inode {
         });
 
         // 4. 在父目录的数据块中写入目录项 (文件类型 2)
-        if !self.add_dir_entry(name, new_inode_id, 2) {
+        if let Err(err) = self.add_dir_entry(name, new_inode_id, 2) {
             println!(
                 "[ext4-create-dir] add_dir_entry failed parent ino={} new ino={} name={}",
                 self.inode_id, new_inode_id, name
             );
-            new_inode.truncate(0);
+            new_inode.truncate(0)?;
             new_inode.modify_disk_inode(|disk_inode| {
                 disk_inode.i_mode = 0;
                 disk_inode.i_links_count = 0;
             });
             self.fs.dealloc_inode(new_inode_id);
-            return None;
+            return Err(err);
         }
 
         // 5. 更新父目录（当前 Inode）的元数据：链接数 +1，且确保 size 至少占用了1个块
@@ -463,29 +477,20 @@ impl VfsInode for Ext4Inode {
         });
         self.fs.adjust_used_dirs(new_inode_id, 1);
 
-        Some(self.fs.get_inode(new_inode_id))
+        Ok(self.fs.get_inode(new_inode_id))
     }
-
-    fn delete_dir_entry(&self, name: &str) -> Option<u32> {
-        self.delete_dir_entry(name)
+    fn delete_dir_entry(&self, name: &str) -> Result<u64, Errno> {
+        Ext4Inode::delete_dir_entry(self, name).map(u64::from)
     }
-
-    fn dec_link_count(&self) -> bool {
-        self.fs.decrease_link_count(self.inode_id);
-        true
-    }
-
-    fn directory_is_empty(&self) -> bool {
+    fn directory_is_empty(&self) -> Result<bool, Errno> {
         Ext4Inode::directory_is_empty(self)
     }
-
     fn directory_unlinked(&self) {
         self.fs.adjust_used_dirs(self.inode_id, -1);
     }
-
-    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> isize {
+    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> Result<usize, Errno> {
         if !self.is_dir() {
-            return -1;
+            return Err(Errno::ENOTDIR);
         }
         let cache_generation = self.dir_lookup_cache_generation();
         let mut buf_offset = 0;
@@ -502,7 +507,11 @@ impl VfsInode for Ext4Inode {
             // failure.
             let block_remaining = BLOCK_SZ - (*offset % BLOCK_SZ);
             let read_cap = core::cmp::min(block_remaining, file_size_bytes - *offset);
-            let read_len = self.read_at(*offset, &mut temp_buf[..read_cap]);
+            let read_len = match self.read_at(*offset, &mut temp_buf[..read_cap]) {
+                Ok(n) => n,
+                Err(err) if buf_offset == 0 => return Err(err),
+                Err(_) => break,
+            };
             if read_len == 0 {
                 break;
             }
@@ -572,7 +581,7 @@ impl VfsInode for Ext4Inode {
 
             if buffer_full {
                 if buf_offset == 0 {
-                    return Errno::EINVAL.as_isize();
+                    return Err(Errno::EINVAL);
                 }
                 *offset += block_offset;
                 break;
@@ -581,55 +590,7 @@ impl VfsInode for Ext4Inode {
             *offset += block_offset;
         }
 
-        buf_offset as isize
-    }
-    fn get_statx(&self) -> crate::fs::Statx {
-        self.with_disk_inode(|disk_inode| crate::fs::Statx {
-            stx_mask: 0,
-            stx_blksize: 512,
-            stx_attributes: 0,
-            stx_nlink: disk_inode.i_links_count as u32,
-            stx_uid: disk_inode.i_uid as u32,
-            stx_gid: disk_inode.i_gid as u32,
-            stx_mode: disk_inode.i_mode as u16,
-            stx_ino: self.inode_id as u64,
-            stx_size: self.size_snapshot(),
-            stx_blocks: disk_inode.i_blocks_lo as u64,
-            stx_attributes_mask: 0,
-            stx_atime: crate::fs::StatxTimestamp {
-                tv_sec: disk_inode.i_atime as i64,
-                tv_nsec: 0, // ext4 Inode 没有 atime 的纳秒部分
-                __reserved: 0,
-            },
-            stx_btime: crate::fs::StatxTimestamp {
-                tv_sec: 0, // ext4 Inode 没有 btime
-                tv_nsec: 0,
-                __reserved: 0,
-            },
-            stx_ctime: crate::fs::StatxTimestamp {
-                tv_sec: disk_inode.i_ctime as i64,
-                tv_nsec: 0, // ext4 Inode 没有 ctime 的纳秒部分
-                __reserved: 0,
-            },
-            stx_mtime: crate::fs::StatxTimestamp {
-                tv_sec: disk_inode.i_mtime as i64,
-                tv_nsec: 0, // ext4 Inode 没有 mtime 的纳秒部分
-                __reserved: 0,
-            },
-            stx_rdev_major: 0,
-            stx_rdev_minor: 0,
-            stx_dev_major: 0,
-            stx_dev_minor: 0,
-            ..Default::default()
-        })
-    }
-    fn set_perm(&self, perm: crate::auth::PermStat) -> bool {
-        self.modify_disk_inode(|disk_inode| {
-            disk_inode.i_mode = perm.mode.bits() as u16;
-            disk_inode.i_uid = perm.uid as u16;
-            disk_inode.i_gid = perm.gid as u16;
-        });
-        true
+        Ok(buf_offset)
     }
     fn rename_dir_entry(
         &self,
@@ -637,12 +598,15 @@ impl VfsInode for Ext4Inode {
         new_parent: &Arc<dyn VfsInode>,
         new_name: &str,
         no_replace: bool,
-    ) -> Result<(), RenameError> {
+    ) -> Result<(), Errno> {
         if !self.is_dir() || (new_parent.get_stat().mode & 0o170000) != 0o040000 {
-            return Err(RenameError::NotDir);
+            return Err(Errno::ENOTDIR);
         }
-        if new_parent.type_name() != "Ext4Inode" {
-            return Err(RenameError::CrossDevice);
+        let parent = (new_parent.as_ref() as &dyn core::any::Any)
+            .downcast_ref::<Ext4Inode>()
+            .ok_or(Errno::EXDEV)?;
+        if !Arc::ptr_eq(&self.fs, &parent.fs) {
+            return Err(Errno::EXDEV);
         }
         if old_name.is_empty()
             || new_name.is_empty()
@@ -653,19 +617,18 @@ impl VfsInode for Ext4Inode {
             || new_name == "."
             || new_name == ".."
         {
-            return Err(RenameError::Invalid);
+            return Err(Errno::EINVAL);
         }
 
-        let new_parent_id =
-            u32::try_from(new_parent.ino()).map_err(|_| RenameError::CrossDevice)?;
+        let new_parent_id = parent.inode_id;
         let same_parent = self.inode_id == new_parent_id;
         let source = self
-            .lookup_dir_entry(old_name)
-            .ok_or(RenameError::NotFound)?;
-        let new_parent_inode = self.fs.get_inode(new_parent_id);
-        let target = new_parent_inode.lookup_dir_entry(new_name);
+            .lookup_dir_entry_checked(old_name)?
+            .ok_or(Errno::ENOENT)?;
+        let new_parent_inode = parent;
+        let target = parent.lookup_dir_entry_checked(new_name)?;
         if no_replace && target.is_some() {
-            return Err(RenameError::Exists);
+            return Err(Errno::EEXIST);
         }
         if same_parent && old_name == new_name {
             return Ok(());
@@ -677,54 +640,45 @@ impl VfsInode for Ext4Inode {
             let target_inode = self.fs.get_inode(target_inode_id);
             let target_is_dir = target_inode.is_dir();
             if source_is_dir && !target_is_dir {
-                return Err(RenameError::NotDir);
+                return Err(Errno::ENOTDIR);
             }
             if !source_is_dir && target_is_dir {
-                return Err(RenameError::IsDir);
+                return Err(Errno::EISDIR);
             }
-            if target_is_dir && !target_inode.directory_is_empty() {
-                return Err(RenameError::NotEmpty);
+            if target_is_dir && !target_inode.directory_is_empty()? {
+                return Err(Errno::ENOTEMPTY);
             }
         }
 
         let source_inode = self.fs.get_inode(source.0);
         let update_dotdot =
-            source_is_dir && !same_parent && source_inode.lookup_dir_entry("..").is_some();
-        if update_dotdot
-            && source_inode
-                .replace_dir_entry("..", new_parent_id, 2)
-                .is_none()
-        {
-            return Err(RenameError::Io);
+            source_is_dir && !same_parent && source_inode.lookup_dir_entry_checked("..")?.is_some();
+        if update_dotdot {
+            source_inode.replace_dir_entry("..", new_parent_id, 2)?;
         }
-
-        if let Some(_) = target {
-            if new_parent_inode
+        let install = if target.is_some() {
+            new_parent_inode
                 .replace_dir_entry(new_name, source.0, source.1)
-                .is_none()
-            {
-                if update_dotdot {
-                    source_inode.replace_dir_entry("..", self.inode_id, 2);
-                }
-                return Err(RenameError::Io);
-            }
-        } else if !new_parent_inode.add_dir_entry(new_name, source.0, source.1) {
+                .map(|_| ())
+        } else {
+            new_parent_inode.add_dir_entry(new_name, source.0, source.1)
+        };
+        if let Err(err) = install {
             if update_dotdot {
-                source_inode.replace_dir_entry("..", self.inode_id, 2);
+                source_inode.replace_dir_entry("..", self.inode_id, 2)?;
             }
-            return Err(RenameError::Io);
+            return Err(err);
         }
-
-        if self.remove_dir_entry_only(old_name).is_none() {
-            if let Some((target_inode_id, target_file_type)) = target {
-                new_parent_inode.replace_dir_entry(new_name, target_inode_id, target_file_type);
+        if let Err(err) = self.remove_dir_entry_only(old_name) {
+            if let Some((id, kind)) = target {
+                new_parent_inode.replace_dir_entry(new_name, id, kind)?;
             } else {
-                new_parent_inode.remove_dir_entry_only(new_name);
+                new_parent_inode.remove_dir_entry_only(new_name)?;
             }
             if update_dotdot {
-                source_inode.replace_dir_entry("..", self.inode_id, 2);
+                source_inode.replace_dir_entry("..", self.inode_id, 2)?;
             }
-            return Err(RenameError::Io);
+            return Err(err);
         }
 
         if source_is_dir && !same_parent {
@@ -752,43 +706,37 @@ impl VfsInode for Ext4Inode {
         }
         Ok(())
     }
-    fn set_time(&self, atime: &TimeSpec, mtime: &TimeSpec) -> isize {
-        self.modify_disk_inode(|disk_inode| {
-            let old_atime = { disk_inode.i_atime };
-            let old_mtime = { disk_inode.i_mtime };
-            debug!("Ext4Inode::set_time: ino={}, old_atime={}, old_mtime={}, new_atime={}, new_mtime={}", 
-                self.inode_id, old_atime, old_mtime, atime.tv_sec, mtime.tv_sec);
-            unsafe {
-                core::ptr::addr_of_mut!(disk_inode.i_atime).write_unaligned(atime.tv_sec as u32);
-                core::ptr::addr_of_mut!(disk_inode.i_mtime).write_unaligned(mtime.tv_sec as u32);
-            }
-        });
-        0
+}
+
+impl InodePages for Ext4Inode {
+    fn get_shared_page(&self, logical_block: usize) -> Result<Arc<crate::fs::PageCache>, Errno> {
+        self.writable_page(logical_block)
     }
-    fn type_name(&self) -> &'static str {
-        "Ext4Inode"
-    }
-    fn statfs(&self) -> Statfs {
-        // 拿到你定义的真实的超级块
-        let sb = &self.fs.superblock;
-
-        Statfs {
-            f_type: 0xEF53,                   // Ext4 的标准魔数
-            f_bsize: sb.block_size as u64,    // 动态获取块大小
-            f_blocks: sb.total_blocks as u64, // 动态获取总块数
-
-            // 临时设置为总块数的一半，实际应根据文件系统的使用情况计算
-            f_bfree: (sb.total_blocks / 2) as u64,
-            f_bavail: (sb.total_blocks / 2) as u64,
-
-            f_files: sb.total_inodes as u64, // 动态获取总 Inode 数
-            f_ffree: (sb.total_inodes / 2) as u64, // 同理，暂时给一半
-
-            f_fsid: [0, 0],
-            f_namelen: 255,
-            f_frsize: sb.block_size as u64,
-            f_flags: 0,
-            f_spare: [0; 4],
+    fn get_file_page(
+        &self,
+        logical_block: usize,
+    ) -> Result<Option<Arc<crate::fs::PageCache>>, Errno> {
+        let _block_map_guard = self.block_map_lock.lock();
+        if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER
+            .get_cached_file_page(self.inode_id as u64, logical_block)
+        {
+            return Ok(Some(cache));
         }
+        let physical_block =
+            self.find_physical_block(u32::try_from(logical_block).map_err(|_| Errno::EFBIG)?);
+        if physical_block == 0 {
+            // A read-only executable mapping must not allocate an ext4 block
+            // merely because a sparse-file page is faulted in.
+            return Ok(None);
+        }
+        crate::fs::SHARED_PAGE_CACHE_MANAGER
+            .get_page_cache(
+                self.inode_id as u64,
+                logical_block,
+                physical_block as u64,
+                self.fs.block_dev.clone(),
+                None,
+            )
+            .map(Some)
     }
 }

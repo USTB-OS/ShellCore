@@ -1,11 +1,13 @@
+use crate::fs::{InodeDirectory, InodeMetadata, InodePages, VfsInode};
+use crate::syscall::errno::Errno;
 use alloc::sync::{Arc, Weak};
-use spin::Mutex;
 use alloc::vec::Vec;
+use spin::Mutex;
 
-use crate::mm::{frame_alloc, FrameTracker, PageSize};
-use crate::auth::{PermStat, FileMode};
-use super::VfsInode;
 use super::ino::get_next_ino;
+
+use crate::auth::{FileMode, PermStat};
+use crate::mm::{frame_alloc, FrameTracker, PageSize};
 
 // 内存文件，后续用户可以mmap到用户空间
 pub struct MemFdInode {
@@ -37,101 +39,65 @@ impl MemFdInode {
     pub fn get_phys_pages(&self) -> Vec<FrameTracker> {
         self.phys_pages.lock().iter().map(|f| f.clone()).collect()
     }
-    /// 确保文件至少有 new_size 字节，必要时分配物理页
-    fn ensure_size(&self, new_size: usize) {
-        let ps = self.page_size.size();
-        let needed_pages = (new_size + ps - 1) / ps;
-        let mut phys_pages = self.phys_pages.lock();
-
-        while phys_pages.len() < needed_pages {
-            let frame = frame_alloc(self.page_size)
-                .expect("MemFd: failed to allocate physical page");
-            phys_pages.push(frame);
-        }
-
-        let mut file_size = self.file_size.lock();
-        if new_size > *file_size {
-            *file_size = new_size;
-        }
-    }
-    fn do_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        let file_size = *self.file_size.lock();
-        if offset >= file_size || buf.is_empty() {
-            return 0;
-        }
-        // 获取物理页
-        let ps = self.page_size.size();
-        let phys_pages = self.phys_pages.lock();
-        // 计算读取长度，取文件剩余大小和缓冲区大小的最小值
-        let max_read = core::cmp::min(buf.len(), file_size - offset);
-        let mut remaining = max_read;
-        let mut buf_offset = 0;
-        // 拷贝数据
-        while remaining > 0 {
-            let page_idx = (offset + buf_offset) / ps;
-            let page_offset = (offset + buf_offset) % ps;
-
-            if page_idx >= phys_pages.len() {
-                panic!("MemFd: page index out of bounds during read");
-            }
-
-            let page_bytes = phys_pages[page_idx].get_bytes_array();
-            let copy_len = core::cmp::min(remaining, ps - page_offset);
-            buf[buf_offset..buf_offset + copy_len].copy_from_slice(
-                &page_bytes[page_offset..page_offset + copy_len]
-            );
-
-            remaining -= copy_len;
-            buf_offset += copy_len;
-        }
-
-        max_read
-    }
-    fn do_write_at(&self, offset: usize, buf: &[u8]) -> usize {
-        if buf.is_empty() {
-            return 0;
-        }
-        // 确保文件大小足够
-        self.ensure_size(offset + buf.len());
-        // 获取物理页
-        let ps = self.page_size.size();
-        let phys_pages = self.phys_pages.lock();
-        // 初始化
-        let mut remaining = buf.len();
-        let mut buf_offset = 0;
-        // 拷贝数据
-        while remaining > 0 {
-            let page_idx = (offset + buf_offset) / ps;
-            let page_offset = (offset + buf_offset) % ps;
-
-            let page_bytes = phys_pages[page_idx].get_bytes_array();
-            let copy_len = core::cmp::min(remaining, ps - page_offset);
-            page_bytes[page_offset..page_offset + copy_len]
-                .copy_from_slice(&buf[buf_offset..buf_offset + copy_len]);
-
-            remaining -= copy_len;
-            buf_offset += copy_len;
-        }
-        buf.len()
-    }
 }
 
-impl super::VfsInode for MemFdInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        self.do_read_at(offset, buf)
-    }
-
-    fn raw_write_at(&self, offset: usize, buf: &[u8]) -> usize {
-        self.do_write_at(offset, buf)
-    }
-
-    fn get_size(&self) -> usize {
-        *self.file_size.lock()
-    }
-
-    fn truncate(&self, len: usize) -> bool {
+impl VfsInode for MemFdInode {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+        let pages = self.phys_pages.lock();
+        let len = buf.len().min(self.file_size.lock().saturating_sub(offset));
         let ps = self.page_size.size();
-        let needed_pages = (len + ps - 1) / ps;
+        let mut done = 0;
+        while done < len {
+            let pos = offset + done;
+            let start = pos % ps;
+            let n = (len - done).min(ps - start);
+            let dst = &mut buf[done..done + n];
+            if let Some(page) = pages.get(pos / ps) {
+                dst.copy_from_slice(&page.get_bytes_array()[start..start + n]);
+            } else {
+                // truncate 扩展的区域尚未分配物理页。
+                dst.fill(0);
+            }
+            done += n;
+        }
+        Ok(done)
+    }
+    fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, Errno> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let end = offset.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
+        if end > isize::MAX as usize {
+            return Err(Errno::EFBIG);
+        }
+        let ps = self.page_size.size();
+        let mut pages = self.phys_pages.lock();
+        let old_len = pages.len();
+        let additional = end.div_ceil(ps).saturating_sub(old_len);
+        pages.try_reserve(additional).map_err(|_| Errno::ENOMEM)?;
+        for _ in 0..additional {
+            let Some(frame) = frame_alloc(self.page_size) else {
+                pages.truncate(old_len);
+                return Err(Errno::ENOMEM);
+            };
+            pages.push(frame);
+        }
+        let mut done = 0;
+        while done < buf.len() {
+            let pos = offset + done;
+            let start = pos % ps;
+            let n = (buf.len() - done).min(ps - start);
+            pages[pos / ps].get_bytes_array()[start..start + n]
+                .copy_from_slice(&buf[done..done + n]);
+            done += n;
+        }
+        let mut size = self.file_size.lock();
+        *size = (*size).max(end);
+        Ok(done)
+    }
+    fn truncate(&self, len: usize) -> Result<(), Errno> {
+        let ps = self.page_size.size();
+        let needed_pages = len.div_ceil(ps);
         let mut phys_pages = self.phys_pages.lock();
         let mut file_size = self.file_size.lock();
 
@@ -141,22 +107,31 @@ impl super::VfsInode for MemFdInode {
         if len < old_size {
             // 收缩：释放超出部分的物理页
             phys_pages.truncate(needed_pages);
+            if len % ps != 0 {
+                if let Some(frame) = phys_pages.get(len / ps) {
+                    frame.get_bytes_array()[len % ps..].fill(0);
+                }
+            }
         }
-        // 扩张：惰性分配，不预分配物理页（后续 write 时会通过 ensure_size 分配）
-        true
+        // 扩张：惰性分配，不预分配物理页（后续 write 时会分配）
+        Ok(())
     }
+}
 
-    fn ino(&self) -> u64 { self.ino }
-
+impl InodeMetadata for MemFdInode {
+    fn get_size(&self) -> usize {
+        *self.file_size.lock()
+    }
+    fn ino(&self) -> u64 {
+        self.ino
+    }
     fn get_perm(&self) -> PermStat {
         self.perms.lock().clone()
     }
-
-    fn set_perm(&self, perm: PermStat) -> bool {
+    fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         *self.perms.lock() = perm;
-        true
+        Ok(())
     }
-
     fn get_stat(&self) -> super::Stat {
         let perms = self.get_perm();
         let size = self.get_size();
@@ -182,7 +157,6 @@ impl super::VfsInode for MemFdInode {
             __unused: [0; 2],
         }
     }
-
     fn get_statx(&self) -> super::Statx {
         let perms = self.get_perm();
         let size = self.get_size();
@@ -202,14 +176,11 @@ impl super::VfsInode for MemFdInode {
             ..Default::default()
         }
     }
-
-    // memfd 是匿名文件，不支持目录操作
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for MemFdInode {}
+
+impl InodePages for MemFdInode {}
 
 use super::{Dentry, OSInode};
 

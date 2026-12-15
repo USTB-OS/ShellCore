@@ -41,10 +41,9 @@ pub fn sys_openat(dirfd: isize, path: *const u8, flags: u32, mode: u32) -> isize
     };
 
     if (flags & O_TMPFILE) != 0 {
-        let target_dentry = if let Ok(dentry) = start_dentry.find_tree(&path_str, true) {
-            dentry
-        } else {
-            return ENOENT.as_isize(); // 路径不存在
+        let target_dentry = match start_dentry.find_tree(&path_str, true) {
+            Ok(dentry) => dentry,
+            Err(err) => return err.as_isize(),
         };
 
         let stat = target_dentry.inode.get_stat();
@@ -85,59 +84,49 @@ pub fn sys_openat(dirfd: isize, path: *const u8, flags: u32, mode: u32) -> isize
 
     let open_flags = OpenFlags::from_bits_truncate(flags);
     let mask = mode & !current_umask();
-    if let Some(inode) = open_file(start_dentry, path_str.as_str(), open_flags, mask) {
-        let inode_mode = inode.inode().get_stat().mode;
-        let inode_type = inode_mode & S_IFMT;
-        if open_flags.should_be_directory() && inode_type != 0o040000 {
-            trace!(
-                "kernel:pid[{}] VFS: sys_openat failed - '{}' is not a directory",
-                task.getpid(),
-                path_str
-            );
-            return ENOTDIR.as_isize(); // 目标文件不是目录
-        }
-
-        // Shell redirection opens its target with write access and O_TRUNC.
-        // Never let that path treat ext4 directory records as regular data.
-        if inode_type == 0o040000 && writable {
-            return EISDIR.as_isize();
-        }
-
-        if inode_type == 0o100000 && writable && open_flags.contains(OpenFlags::TRUNC) {
-            if !inode.truncate(0) {
-                return EIO.as_isize();
-            }
-        }
-
-        let file: Arc<dyn File> = if is_fifo_mode(inode_mode) {
-            open_fifo_file(&inode, readable, writable)
-        } else {
-            inode
-        };
-        let files = current_files();
-        let mut inner = files.exclusive_access();
-        let fd = match inner.alloc_fd(current_nofile_limit()) {
-            Some(fd) => fd,
-            None => return EMFILE.as_isize(), //
-        };
-        inner.set_fd(
-            fd,
-            file,
-            FdFlags::from_bits_truncate(flags as usize),
-            flags as usize,
-        );
-        fd as isize
-    } else {
+    let inode = match open_file(start_dentry, path_str.as_str(), open_flags, mask) {
+        Ok(inode) => inode,
+        Err(err) => return err.as_isize(),
+    };
+    let inode_mode = inode.inode().get_stat().mode;
+    let inode_type = inode_mode & S_IFMT;
+    if open_flags.should_be_directory() && inode_type != 0o040000 {
         trace!(
-            "kernel:pid[{}] VFS: File '{}' not found",
+            "kernel:pid[{}] VFS: sys_openat failed - '{}' is not a directory",
             task.getpid(),
             path_str
         );
-        debug!(
-            "kernel:pid[{}] sys_openat: failed path={}",
-            task.getpid(),
-            path_str
-        );
-        ENOENT.as_isize()
+        return ENOTDIR.as_isize(); // 目标文件不是目录
     }
+
+    // Shell redirection opens its target with write access and O_TRUNC.
+    // Never let that path treat ext4 directory records as regular data.
+    if inode_type == 0o040000 && writable {
+        return EISDIR.as_isize();
+    }
+
+    if inode_type == 0o100000 && writable && open_flags.contains(OpenFlags::TRUNC) {
+        if let Err(err) = inode.truncate(0) {
+            return err.as_isize();
+        }
+    }
+
+    let file: Arc<dyn File> = if is_fifo_mode(inode_mode) {
+        open_fifo_file(&inode, readable, writable)
+    } else {
+        inode
+    };
+    let files = current_files();
+    let mut inner = files.exclusive_access();
+    let fd = match inner.alloc_fd(current_nofile_limit()) {
+        Some(fd) => fd,
+        None => return EMFILE.as_isize(), //
+    };
+    inner.set_fd(
+        fd,
+        file,
+        FdFlags::from_bits_truncate(flags as usize),
+        flags as usize,
+    );
+    fd as isize
 }

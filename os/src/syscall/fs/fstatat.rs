@@ -87,17 +87,6 @@ pub fn sys_fstatat(dirfd: isize, path_ptr: *const u8, st: *mut Stat, flags: usiz
             }
             0
         }
-        Err(0) => {
-            // 符号链接循环
-            ELOOP.as_isize()
-        }
-        Err(1) => {
-            // 中间路径不是目录
-            ENOTDIR.as_isize()
-        }
-        Err(_) => {
-            // 路径不存在
-            ENOENT.as_isize()
-        }
+        Err(err) => err.as_isize(),
     }
 }

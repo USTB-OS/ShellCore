@@ -23,12 +23,9 @@ pub fn sys_statfs(path: *const u8, buf: *mut Statfs) -> isize {
     } else {
         current_pwd()
     };
-    let target_dentry = if path_str == "/" {
-        crate::fs::ROOT_DENTRY.clone()
-    } else if let Ok(dentry) = start_dentry.find_tree(&path_str, true) {
-        dentry
-    } else {
-        return ENOENT.as_isize(); // 路径不存在，拒绝伪造！
+    let target_dentry = match start_dentry.find_tree(&path_str, true) {
+        Ok(dentry) => dentry,
+        Err(err) => return err.as_isize(),
     };
 
     // 2. 多态调用

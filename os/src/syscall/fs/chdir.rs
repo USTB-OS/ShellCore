@@ -36,10 +36,10 @@ pub fn sys_chdir(path: *const u8) -> isize {
         p
     };
 
-    if let Some(inode) = open_file(cwd, full_path.as_str(), OpenFlags::DIRECTORY, 0) {
-        fs.exclusive_access().set_pwd(inode.get_dentry());
-        0
-    } else {
-        ENOENT.as_isize() // 目录不存在
-    }
+    let inode = match open_file(cwd, full_path.as_str(), OpenFlags::DIRECTORY, 0) {
+        Ok(inode) => inode,
+        Err(err) => return err.as_isize(),
+    };
+    fs.exclusive_access().set_pwd(inode.get_dentry());
+    0
 }

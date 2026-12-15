@@ -1,7 +1,8 @@
-use super::{VfsInode, Stat, Statx, ROOT_DENTRY};
+use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
+use super::{VfsInode, Stat, ROOT_DENTRY};
 use alloc::sync::Arc;
 use alloc::string::{String, ToString};
-use crate::fs::{TmpfsDirInode, TmpfsFileInode, stat_to_statx};
+use crate::fs::{TmpfsDirInode, TmpfsFileInode};
 use core::fmt::{self, Write};
 use crate::mm::{memory_stats, MapPermission};
 use crate::syscall::fs::Statfs;
@@ -13,18 +14,11 @@ use crate::syscall::errno::Errno;
 const USIZE_DECIMAL_LEN: usize = core::mem::size_of::<usize>() * 3;
 
 fn get_task(pid: usize) -> Option<Arc<crate::task::TaskStruct>> {
-    crate::process::registry::TID2TCB
-        .exclusive_access()
-        .values()
+    let tasks = crate::process::registry::TID2TCB.exclusive_access();
+    tasks.values()
         .find(|task| task.getpid() == pid && task.gettid() == pid)
+        .or_else(|| tasks.values().find(|task| task.getpid() == pid))
         .cloned()
-        .or_else(|| {
-            crate::process::registry::TID2TCB
-                .exclusive_access()
-                .values()
-                .find(|task| task.getpid() == pid)
-                .cloned()
-        })
 }
 
 fn list_process_ids() -> alloc::vec::Vec<usize> {
@@ -93,7 +87,7 @@ fn write_dirent(
     Some(end)
 }
 
-fn write_dirents(offset: &mut usize, buf: &mut [u8], entries: &[(&str, u32, u8)]) -> isize {
+fn write_dirents(offset: &mut usize, buf: &mut [u8], entries: &[(&str, u32, u8)]) -> Result<usize, Errno> {
     let mut buf_offset = 0usize;
     while *offset < entries.len() {
         let (name, ino, d_type) = &entries[*offset];
@@ -111,9 +105,9 @@ fn write_dirents(offset: &mut usize, buf: &mut [u8], entries: &[(&str, u32, u8)]
         *offset += 1;
     }
     if buf_offset == 0 && *offset < entries.len() {
-        Errno::EINVAL.as_isize()
+        Err(Errno::EINVAL)
     } else {
-        buf_offset as isize
+        Ok(buf_offset)
     }
 }
 
@@ -130,57 +124,6 @@ fn proc_state_char(pid: usize) -> char {
     }
 }
 
-macro_rules! impl_default_statx {
-    () => {
-        fn get_statx(&self) -> Statx { 
-            let stat = self.get_stat();
-            Statx {
-                stx_mask: 0,
-                stx_blksize: stat.blksize as u32,
-                stx_attributes: 0,
-                stx_nlink: stat.nlink,
-                stx_uid: stat.uid,
-                stx_gid: stat.gid,
-                stx_mode: stat.mode as u16,
-                stx_ino: stat.ino,
-                stx_size: stat.size as u64,
-                stx_blocks: stat.blocks as u64,
-                stx_attributes_mask: 0,
-                stx_atime: super::StatxTimestamp {
-                    tv_sec: stat.atime_sec,
-                    tv_nsec: stat.atime_nsec as u32,
-                    __reserved: 0,
-                },
-                stx_btime: Default::default(),
-                stx_ctime: super::StatxTimestamp {
-                    tv_sec: stat.ctime_sec,
-                    tv_nsec: stat.ctime_nsec as u32,
-                    __reserved: 0,
-                },
-                stx_mtime: super::StatxTimestamp {
-                    tv_sec: stat.mtime_sec,
-                    tv_nsec: stat.mtime_nsec as u32,
-                    __reserved: 0,
-                },
-                stx_rdev_major: 0, 
-                stx_rdev_minor: 0, 
-                stx_dev_major: 0, 
-                stx_dev_minor: 0, 
-                ..Default::default()
-            }
-        }
-    };
-}
-
-/// 统一实现不支持的目录操作（带 getdents 返回值参数，文件传 -1，目录传 0）
-macro_rules! impl_unsupported_ops {
-    ($getdents_ret:expr) => {
-        fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-        fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-        fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-        fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { $getdents_ret }
-    };
-}
 pub struct ProcPidDirInode {
     pub pid: usize,
     pub ino: u64,
@@ -193,29 +136,21 @@ impl ProcPidDirInode {
 }
 
 impl VfsInode for ProcPidDirInode {
-    fn find(&self, name: &str) -> Option<Arc<dyn VfsInode>> {
-        match name {
-            // 当查找 oom_score_adj 时，返回一个绑定了该 PID 的特殊文件
-            "oom_score_adj" => Some(Arc::new(OomScoreAdjInode::new(self.pid))),
-            "exe" => Some(Arc::new(ProcExeSymlinkInode::new(self.pid))),
-            "stat" => Some(Arc::new(ProcStatInode::new(self.pid))),
-            "status" => Some(Arc::new(ProcStatusInode::new(self.pid))),
-            "ns" => Some(Arc::new(ProcNsDirInode::new(self.pid))),
-            "maps" => Some(Arc::new(ProcMapsInode::new(self.pid))),
-            
-            _ => None,
-        }
-    }
-
     // --- 目录占位方法 ---
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
+    }
+    fn write_at(&self, _offset: usize, _buf: &[u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
+    }
+}
+
+impl InodeMetadata for ProcPidDirInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
-
     fn get_stat(&self) -> super::Stat {
         super::Stat {
-            dev: 0, 
+            dev: 0,
             ino: self.ino,
             mode: 0o040555, // 动态目录给只读和执行权限
             nlink: 2,
@@ -223,20 +158,30 @@ impl VfsInode for ProcPidDirInode {
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    
-   
     fn statfs(&self) -> Statfs {
         Statfs {
-            f_type: 0x01021994, f_bsize: 4096, f_blocks: 0, 
+            f_type: 0x01021994, f_bsize: 4096, f_blocks: 0,
             f_bfree: 0, f_bavail: 0, f_files: 0, f_ffree: 0,
             f_fsid: [0, 0], f_namelen: 255, f_frsize: 4096, f_flags: 0, f_spare: [0; 4],
         }
     }
-    impl_default_statx!();
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> isize {
+}
+
+impl InodeDirectory for ProcPidDirInode {
+    fn find(&self, name: &str) -> Result<Arc<dyn VfsInode>, Errno> {
+        match name {
+            // 当查找 oom_score_adj 时，返回一个绑定了该 PID 的特殊文件
+            "oom_score_adj" => Ok(Arc::new(OomScoreAdjInode::new(self.pid))),
+            "exe" => Ok(Arc::new(ProcExeSymlinkInode::new(self.pid))),
+            "stat" => Ok(Arc::new(ProcStatInode::new(self.pid))),
+            "status" => Ok(Arc::new(ProcStatusInode::new(self.pid))),
+            "ns" => Ok(Arc::new(ProcNsDirInode::new(self.pid))),
+            "maps" => Ok(Arc::new(ProcMapsInode::new(self.pid))),
+
+            _ => Err(Errno::ENOENT),
+        }
+    }
+    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let entries = [
             ("exe", (12000 + self.pid) as u32, 10u8),
             ("maps", 8888u32, 8u8),
@@ -248,6 +193,8 @@ impl VfsInode for ProcPidDirInode {
         write_dirents(offset, buf, &entries)
     }
 }
+
+impl InodePages for ProcPidDirInode {}
 
 pub struct ProcExeSymlinkInode {
     pid: usize,
@@ -261,21 +208,22 @@ impl ProcExeSymlinkInode {
 }
 
 impl VfsInode for ProcExeSymlinkInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let Some(task) = get_task(self.pid) else {
-            return 0;
+            return Err(Errno::ESRCH);
         };
         let inner = task.inner_exclusive_access();
         let data = inner.exe_path.as_bytes();
         if offset >= data.len() {
-            return 0;
+            return Ok(0);
         }
         let read_len = core::cmp::min(buf.len(), data.len() - offset);
         buf[..read_len].copy_from_slice(&data[offset..offset + read_len]);
-        read_len
+        Ok(read_len)
     }
+}
 
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+impl InodeMetadata for ProcExeSymlinkInode {
     fn get_size(&self) -> usize {
         get_task(self.pid)
             .map(|task| task.inner_exclusive_access().exe_path.len())
@@ -308,10 +256,11 @@ impl VfsInode for ProcExeSymlinkInode {
             __unused: [0; 2],
         }
     }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    impl_default_statx!();
-    impl_unsupported_ops!(-1);
 }
+
+impl InodeDirectory for ProcExeSymlinkInode {}
+
+impl InodePages for ProcExeSymlinkInode {}
 
 pub struct ProcStatInode {
     pub pid: usize,
@@ -325,9 +274,9 @@ impl ProcStatInode {
 }
 
 impl VfsInode for ProcStatInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let Some(task) = get_task(self.pid) else {
-            return 0;
+            return Err(Errno::ESRCH);
         };
         let ppid = {
             let inner = task.inner_exclusive_access();
@@ -343,14 +292,15 @@ impl VfsInode for ProcStatInode {
         );
         let data = stat_line.as_bytes();
         if offset >= data.len() {
-            return 0;
+            return Ok(0);
         }
         let read_len = core::cmp::min(buf.len(), data.len() - offset);
         buf[..read_len].copy_from_slice(&data[offset..offset + read_len]);
-        read_len
+        Ok(read_len)
     }
+}
 
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+impl InodeMetadata for ProcStatInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> super::Stat {
@@ -363,9 +313,6 @@ impl VfsInode for ProcStatInode {
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    fn find(&self, _name: &str) -> Option<Arc<dyn super::VfsInode>> { None }
-    impl_default_statx!();
-    impl_unsupported_ops!(-1);
     fn statfs(&self) -> Statfs {
         Statfs {
             f_type: 0x01021994, f_bsize: 4096, f_blocks: 0,
@@ -374,6 +321,10 @@ impl VfsInode for ProcStatInode {
         }
     }
 }
+
+impl InodeDirectory for ProcStatInode {}
+
+impl InodePages for ProcStatInode {}
 pub struct OomScoreAdjInode {
     pub pid: usize,
     pub ino: u64,
@@ -386,14 +337,9 @@ impl OomScoreAdjInode {
 }
 
 impl VfsInode for OomScoreAdjInode {
-    fn find(&self, _name: &str) -> Option<Arc<dyn super::VfsInode>> { 
-        None 
-    }
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        // 从进程 TCB 中读取 oom_score_adj，进程不存在时按默认值 0 处理
-        let score = get_task(self.pid)
-            .map(|task| task.inner_exclusive_access().oom_score_adj)
-            .unwrap_or(0);
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+        let task = get_task(self.pid).ok_or(Errno::ESRCH)?;
+        let score = task.inner_exclusive_access().oom_score_adj;
 
         // 格式化为字符串
         let score_str = format!("{}\n", score);
@@ -401,55 +347,52 @@ impl VfsInode for OomScoreAdjInode {
 
         // 处理偏移和复制给用户态
         if offset >= score_bytes.len() {
-            return 0;
+            return Ok(0);
         }
         let read_len = core::cmp::min(buf.len(), score_bytes.len() - offset);
         buf[..read_len].copy_from_slice(&score_bytes[offset..offset + read_len]);
-        read_len
+        Ok(read_len)
     }
-
-    fn raw_write_at(&self, _offset: usize, buf: &[u8]) -> usize {
-        // 解析 LTP 传进来的 "-1000" 等字符串并保存到进程 TCB
-        let s = core::str::from_utf8(buf).unwrap_or("").trim();
-        match s.parse::<i32>() {
-            Ok(v) => {
-                // 与 Linux 一致：合法范围 [-1000, 1000]，超过 1000 截断
-                if let Some(task) = get_task(self.pid) {
-                    task.inner_exclusive_access().oom_score_adj = v.clamp(-1000, 1000);
-                }
-                // 返回写入长度，告知系统调用成功
-                buf.len()
-            }
-            // 非法输入，写入失败
-            Err(_) => 0,
+    fn write_at(&self, _offset: usize, buf: &[u8]) -> Result<usize, Errno> {
+        let value = core::str::from_utf8(buf).map_err(|_| Errno::EINVAL)?
+            .trim().parse::<i32>().map_err(|_| Errno::EINVAL)?;
+        if !(-1000..=1000).contains(&value) {
+            return Err(Errno::EINVAL);
         }
+        let task = get_task(self.pid).ok_or(Errno::ESRCH)?;
+        task.inner_exclusive_access().oom_score_adj = value;
+        Ok(buf.len())
     }
+    fn truncate(&self, _len: usize) -> Result<(), Errno> { Ok(()) }
+}
+
+impl InodeMetadata for OomScoreAdjInode {
     fn get_size(&self) -> usize { 0 }
-    fn truncate(&self, _len: usize) -> bool { true } // O_TRUNC 打开对该伪文件无意义，直接成功
+    // O_TRUNC 打开对该伪文件无意义，直接成功
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> super::Stat {
         super::Stat {
-            dev: 0, 
-            ino: self.ino, 
-           
-            mode: 0o100666, 
-            nlink: 1, 
+            dev: 0,
+            ino: self.ino,
+
+            mode: 0o100666,
+            nlink: 1,
             uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-   impl_default_statx!();
-    impl_unsupported_ops!(0);
-    
     fn statfs(&self) -> Statfs {
         Statfs {
-            f_type: 0x01021994, f_bsize: 4096, f_blocks: 0, 
+            f_type: 0x01021994, f_bsize: 4096, f_blocks: 0,
             f_bfree: 0, f_bavail: 0, f_files: 0, f_ffree: 0,
             f_fsid: [0, 0], f_namelen: 255, f_frsize: 4096, f_flags: 0, f_spare: [0; 4],
         }
     }
-
 }
+
+impl InodeDirectory for OomScoreAdjInode {}
+
+impl InodePages for OomScoreAdjInode {}
 pub struct ProcDirInode {
     ino: u64,
 }
@@ -477,10 +420,11 @@ impl ProcMapsInode {
     }
 }
 impl VfsInode for ProcMapsInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let mut maps_str = alloc::string::String::new();
-        
-        if let Some(task) = get_task(self.pid) {
+
+        {
+            let task = get_task(self.pid).ok_or(Errno::ESRCH)?;
             let mm = task.inner_exclusive_access().mm.clone();
             if let Some(mm) = mm {
                 for (range, perm) in mm.mappings() {
@@ -496,23 +440,23 @@ impl VfsInode for ProcMapsInode {
                 }
             }
         }
-        
-        
+
+
         let data = maps_str.as_bytes();
         if offset >= data.len() {
-            return 0;
+            return Ok(0);
         }
         let read_len = core::cmp::min(buf.len(), data.len() - offset);
         buf[..read_len].copy_from_slice(&data[offset..offset + read_len]);
-        read_len
+        Ok(read_len)
     }
+}
 
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
-
+impl InodeMetadata for ProcMapsInode {
     fn get_stat(&self) -> super::Stat {
         super::Stat {
-            dev: 0, ino: self.ino, 
-            mode: 0o100444, 
+            dev: 0, ino: self.ino,
+            mode: 0o100444,
             nlink: 1, uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
@@ -521,12 +465,11 @@ impl VfsInode for ProcMapsInode {
         0
     }
     fn ino(&self) -> u64 { self.ino }
-    fn find(&self, _name: &str) -> Option<Arc<dyn super::VfsInode>> { None }
-    impl_default_statx!();
-
-
-    impl_unsupported_ops!(-1);
 }
+
+impl InodeDirectory for ProcMapsInode {}
+
+impl InodePages for ProcMapsInode {}
 impl ProcRootInode {
     pub fn new() -> Self {
         Self {
@@ -540,48 +483,59 @@ impl ProcRootInode {
 }
 
 impl VfsInode for ProcRootInode {
-    fn find(&self, name: &str) -> Option<Arc<dyn VfsInode>> {
-        if let Some(inode) = self.static_entries.find(name) {
-            return Some(inode);
-        }
-
-        if let Ok(pid) = name.parse::<usize>() {
-            if get_task(pid).is_some() { 
-                return Some(Arc::new(
-                    ProcPidDirInode {pid, ino: get_next_ino() }
-                ));
-            }
-        }
-
-        None
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
     }
-
-    fn cache_lookup_results(&self) -> bool {
-        // Process IDs can appear and disappear without a Dentry namespace
-        // mutation, so both positive and negative results would go stale.
-        false
+    fn write_at(&self, _offset: usize, _buf: &[u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
     }
+}
 
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+impl InodeMetadata for ProcRootInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> super::Stat {
         super::Stat {
-            dev: 0, 
+            dev: 0,
             ino: self.ino,
-            mode: 0o040555, 
+            mode: 0o040555,
             nlink: 2,
             uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    
-    impl_default_statx!();
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> isize {
+    fn statfs(&self) -> Statfs {
+        Statfs {
+            f_type: 0x01021994, f_bsize: 4096, f_blocks: 0,
+            f_bfree: 0, f_bavail: 0, f_files: 0, f_ffree: 0,
+            f_fsid: [0, 0], f_namelen: 255, f_frsize: 4096, f_flags: 0, f_spare: [0; 4],
+        }
+    }
+}
+
+impl InodeDirectory for ProcRootInode {
+    fn find(&self, name: &str) -> Result<Arc<dyn VfsInode>, Errno> {
+        match self.static_entries.find(name) {
+            Err(Errno::ENOENT) => {}
+            result => return result,
+        }
+
+        if let Ok(pid) = name.parse::<usize>() {
+            if get_task(pid).is_some() {
+                return Ok(Arc::new(
+                    ProcPidDirInode {pid, ino: get_next_ino() }
+                ));
+            }
+        }
+
+        Err(Errno::ENOENT)
+    }
+    fn cache_lookup_results(&self) -> bool {
+        // Process IDs can appear and disappear without a Dentry namespace
+        // mutation, so both positive and negative results would go stale.
+        false
+    }
+    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let pids = list_process_ids();
         self.static_entries.with_entries(|static_entries| {
             let mut static_iter = static_entries.iter();
@@ -652,21 +606,15 @@ impl VfsInode for ProcRootInode {
                 && entry_index == *offset
                 && (static_entry.is_some() || pid_index < pids.len())
             {
-                Errno::EINVAL.as_isize()
+                Err(Errno::EINVAL)
             } else {
-                buf_offset as isize
+                Ok(buf_offset)
             }
         })
     }
-    
-    fn statfs(&self) -> Statfs {
-        Statfs {
-            f_type: 0x01021994, f_bsize: 4096, f_blocks: 0, 
-            f_bfree: 0, f_bavail: 0, f_files: 0, f_ffree: 0,
-            f_fsid: [0, 0], f_namelen: 255, f_frsize: 4096, f_flags: 0, f_spare: [0; 4],
-        }
-    }
 }
+
+impl InodePages for ProcRootInode {}
 impl<'a> Write for StackBuffer<'a> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
@@ -680,8 +628,15 @@ impl<'a> Write for StackBuffer<'a> {
     }
 }
 impl VfsInode for ProcDirInode {
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
+    }
+    fn write_at(&self, _offset: usize, _buf: &[u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
+    }
+}
+
+impl InodeMetadata for ProcDirInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
@@ -708,11 +663,15 @@ impl VfsInode for ProcDirInode {
             __unused: [0; 2],
         }
     }
-   
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    impl_default_statx!();
-    impl_unsupported_ops!(0);
 }
+
+impl InodeDirectory for ProcDirInode {
+    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Ok(0)
+    }
+}
+
+impl InodePages for ProcDirInode {}
 
 pub struct ProcStatusInode {
     pub pid: usize,
@@ -726,11 +685,10 @@ impl ProcStatusInode {
 }
 
 impl VfsInode for ProcStatusInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let task = match get_task(self.pid) {
             Some(task) => task,
-            None => return 0, 
+            None => return Err(Errno::ESRCH),
         };
 
         let (uid, euid, gid, egid, locked_kb) = {
@@ -742,45 +700,41 @@ impl VfsInode for ProcStatusInode {
 
         let status_str = format!(
             "Name:\toscomp_proc\nState:\tR (running)\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nGroups:\t0\nVmLck:\t{:>8} kB\n",
-            uid, euid, uid, uid, 
+            uid, euid, uid, uid,
             gid, egid, gid, gid,
             locked_kb
         );
 
         let status_bytes = status_str.as_bytes();
-        
+
 
         if offset >= status_bytes.len() {
-            return 0;
+            return Ok(0);
         }
         let read_len = core::cmp::min(buf.len(), status_bytes.len() - offset);
         buf[..read_len].copy_from_slice(&status_bytes[offset..offset + read_len]);
-        read_len
+        Ok(read_len)
     }
+}
 
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize {
-
-        0
-    }
-
-    fn find(&self, _name: &str) -> Option<Arc<dyn super::VfsInode>> { None }
+impl InodeMetadata for ProcStatusInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
-
     fn get_stat(&self) -> super::Stat {
         super::Stat {
-            dev: 0, 
-            ino: self.ino, 
-            mode: 0o100444, 
+            dev: 0,
+            ino: self.ino,
+            mode: 0o100444,
             nlink: 1,
             uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    
-impl_default_statx!();
-impl_unsupported_ops!(0);
 }
+
+impl InodeDirectory for ProcStatusInode {}
+
+impl InodePages for ProcStatusInode {}
 pub struct ProcSelfSymlinkInode {
     ino: u64,
 }
@@ -790,19 +744,21 @@ impl ProcSelfSymlinkInode {
 }
 
 impl VfsInode for ProcSelfSymlinkInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let pid = crate::task::current_task().unwrap().getpid();
         let mut target_buf = [0u8; USIZE_DECIMAL_LEN];
         let data = pid_name(pid, &mut target_buf);
 
         if offset >= data.len() {
-            return 0;
+            return Ok(0);
         }
         let read_len = core::cmp::min(buf.len(), data.len() - offset);
         buf[..read_len].copy_from_slice(&data[offset..offset + read_len]);
-        read_len
+        Ok(read_len)
     }
+}
 
+impl InodeMetadata for ProcSelfSymlinkInode {
     fn get_stat(&self) -> Stat {
         let pid = crate::task::current_task().unwrap().getpid();
         let mut target_buf = [0u8; USIZE_DECIMAL_LEN];
@@ -810,14 +766,14 @@ impl VfsInode for ProcSelfSymlinkInode {
 
         Stat {
             dev: 0,
-            ino: self.ino,        
-            mode: 0o120777, 
+            ino: self.ino,
+            mode: 0o120777,
             nlink: 1,
             uid: 0,
             gid: 0,
             rdev: 0,
             __pad: 0,
-            size: target_len as i64, 
+            size: target_len as i64,
             blksize: 512,
             __pad2: 0,
             blocks: 0,
@@ -827,21 +783,20 @@ impl VfsInode for ProcSelfSymlinkInode {
             mtime_nsec: 0,
             ctime_sec: 0,
             ctime_nsec: 0,
-            __unused: [0; 2], 
+            __unused: [0; 2],
         }
     }
-
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
     fn get_size(&self) -> usize {
         let pid = crate::task::current_task().unwrap().getpid();
         let mut target_buf = [0u8; USIZE_DECIMAL_LEN];
         pid_name(pid, &mut target_buf).len()
     }
     fn ino(&self) -> u64 { self.ino }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    impl_default_statx!();
-    impl_unsupported_ops!(-1);
 }
+
+impl InodeDirectory for ProcSelfSymlinkInode {}
+
+impl InodePages for ProcSelfSymlinkInode {}
 pub struct ProcNsDirInode {
     pub pid: usize,
     pub ino: u64,
@@ -853,31 +808,42 @@ impl ProcNsDirInode {
     }
 }
 impl VfsInode for ProcNsDirInode {
-    fn find(&self, name: &str) -> Option<Arc<dyn VfsInode>> {
-        match name {
-            "pid" | "net" | "mnt" | "uts" | "ipc" | "user" | "cgroup" => {
-                Some(Arc::new(ProcNsFileInode::new(self.pid, String::from(name))))
-            }
-            _ => None,
-        }
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
     }
+    fn write_at(&self, _offset: usize, _buf: &[u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
+    }
+}
 
+impl InodeMetadata for ProcNsDirInode {
     fn get_stat(&self) -> Stat {
         Stat {
-            dev: 0, ino: self.ino, 
+            dev: 0, ino: self.ino,
             mode: 0o040555, // S_IFDIR (0o040000) | r-xr-xr-x (0o555) 目录权限
             nlink: 2, uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
-    impl_default_statx!();
-    impl_unsupported_ops!(0);
 }
+
+impl InodeDirectory for ProcNsDirInode {
+    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Ok(0)
+    }
+    fn find(&self, name: &str) -> Result<Arc<dyn VfsInode>, Errno> {
+        match name {
+            "pid" | "net" | "mnt" | "uts" | "ipc" | "user" | "cgroup" => {
+                Ok(Arc::new(ProcNsFileInode::new(self.pid, String::from(name))))
+            }
+            _ => Err(Errno::ENOENT),
+        }
+    }
+}
+
+impl InodePages for ProcNsDirInode {}
 pub struct ProcNsFileInode {
     pub _pid: usize,
     pub ns_type: String,
@@ -891,9 +857,12 @@ impl ProcNsFileInode {
 }
 
 impl VfsInode for ProcNsFileInode {
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Ok(0)
+    }
+}
 
+impl InodeMetadata for ProcNsFileInode {
     fn get_stat(&self) -> Stat {
         // 给不同的 ns 类型分配真实的 Linux 默认 Inode 编号
         let ino = match self.ns_type.as_str() {
@@ -908,19 +877,20 @@ impl VfsInode for ProcNsFileInode {
         };
 
         Stat {
-            dev: 0, 
-            ino, 
-            mode: 0o100444, 
+            dev: 0,
+            ino,
+            mode: 0o100444,
             nlink: 1, uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
-    impl_default_statx!();
-    impl_unsupported_ops!(0);
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
 }
+
+impl InodeDirectory for ProcNsFileInode {}
+
+impl InodePages for ProcNsFileInode {}
 pub struct MemInfoInode {
     ino: u64,
 }
@@ -930,7 +900,7 @@ impl MemInfoInode {
 }
 
 impl VfsInode for MemInfoInode {
-   fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let stats = memory_stats();
         let free_kb = stats.free_bytes / 1024;
         let total_kb = stats.total_bytes / 1024;
@@ -945,22 +915,24 @@ impl VfsInode for MemInfoInode {
         let output_bytes = &writer.buf[..writer.len];
 
         if offset >= output_bytes.len() {
-            return 0; // 读到文件末尾
+            return Ok(0); // 读到文件末尾
         }
 
         let read_len = core::cmp::min(buf.len(), output_bytes.len() - offset);
         buf[..read_len].copy_from_slice(&output_bytes[offset..offset + read_len]);
-        
-        read_len
+
+        Ok(read_len)
     }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+}
+
+impl InodeMetadata for MemInfoInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
         Stat {
-            dev: 0, 
-            ino: self.ino, 
-            mode: 0o100444, 
+            dev: 0,
+            ino: self.ino,
+            mode: 0o100444,
             nlink: 1,
             // 下面是补齐的缺漏字段
             uid: 0,
@@ -980,49 +952,11 @@ impl VfsInode for MemInfoInode {
             __unused: [0; 2],
         }
     }
-    fn get_statx(&self) -> Statx { 
-        let stat = self.get_stat();
-        Statx{
-            stx_mask: 0,
-            stx_blksize: stat.blksize as u32,
-            stx_attributes: 0,
-            stx_nlink: stat.nlink,
-            stx_uid: stat.uid,
-            stx_gid: stat.gid,
-            stx_mode: stat.mode as u16,
-            stx_ino: stat.ino,
-            stx_size: stat.size as u64,
-            stx_blocks: stat.blocks as u64,
-            stx_attributes_mask: 0,
-            stx_atime: super::StatxTimestamp {
-                tv_sec: stat.atime_sec,
-                tv_nsec: stat.atime_nsec as u32,
-                __reserved: 0,
-            },
-            stx_btime: Default::default(),
-            stx_ctime: super::StatxTimestamp {
-                tv_sec: stat.ctime_sec,
-                tv_nsec: stat.ctime_nsec as u32,
-                __reserved: 0,
-            },
-            stx_mtime: super::StatxTimestamp {
-                tv_sec: stat.mtime_sec,
-                tv_nsec: stat.mtime_nsec as u32,
-                __reserved: 0,
-            },
-            stx_rdev_major: 0,
-            stx_rdev_minor: 0,
-            stx_dev_major: 0,
-            stx_dev_minor: 0,
-            ..Default::default()
-        }
-    }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for MemInfoInode {}
+
+impl InodePages for MemInfoInode {}
 
 /// `/proc/uptime` exports time elapsed since boot from the monotonic clock.
 pub struct UptimeInode {
@@ -1036,7 +970,7 @@ impl UptimeInode {
 }
 
 impl VfsInode for UptimeInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         // Use the same clock as CLOCK_MONOTONIC, not the adjustable realtime clock.
         let centiseconds = crate::timer::get_time_us() / 10_000;
         let seconds = centiseconds / 100;
@@ -1047,15 +981,16 @@ impl VfsInode for UptimeInode {
         let output = &writer.buf[..writer.len];
 
         if offset >= output.len() {
-            return 0;
+            return Ok(0);
         }
 
         let read_len = core::cmp::min(buf.len(), output.len() - offset);
         buf[..read_len].copy_from_slice(&output[offset..offset + read_len]);
-        read_len
+        Ok(read_len)
     }
+}
 
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+impl InodeMetadata for UptimeInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
@@ -1081,10 +1016,11 @@ impl VfsInode for UptimeInode {
             __unused: [0; 2],
         }
     }
-    impl_default_statx!();
-    impl_unsupported_ops!(-1);
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
 }
+
+impl InodeDirectory for UptimeInode {}
+
+impl InodePages for UptimeInode {}
 
 pub struct MountsInode {
     ino: u64,
@@ -1095,17 +1031,18 @@ impl MountsInode {
 }
 
 impl VfsInode for MountsInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        if offset > 0 { return 0; }
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         // 伪造的标准 Linux 挂载信息表
         let mounts_str = "rootfs / rootfs rw 0 0\nproc /proc proc rw 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
         let bytes = mounts_str.as_bytes();
-        let len = bytes.len().min(buf.len());
-        buf[..len].copy_from_slice(&bytes[..len]);
-        len
+        let src = bytes.get(offset..).unwrap_or_default();
+        let len = src.len().min(buf.len());
+        buf[..len].copy_from_slice(&src[..len]);
+        Ok(len)
     }
+}
 
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+impl InodeMetadata for MountsInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
@@ -1117,49 +1054,11 @@ impl VfsInode for MountsInode {
         }
     }
     // 把底下那堆 unimplemented 或 None 补齐 (跟 MemInfoInode 一样)
-    fn get_statx(&self) -> Statx { 
-        let stat = self.get_stat();
-        Statx{
-            stx_mask: 0,
-            stx_blksize: stat.blksize as u32,
-            stx_attributes: 0,
-            stx_nlink: stat.nlink,
-            stx_uid: stat.uid,
-            stx_gid: stat.gid,
-            stx_mode: stat.mode as u16,
-            stx_ino: stat.ino,
-            stx_size: stat.size as u64,
-            stx_blocks: stat.blocks as u64,
-            stx_attributes_mask: 0,
-            stx_atime: super::StatxTimestamp {
-                tv_sec: stat.atime_sec,
-                tv_nsec: stat.atime_nsec as u32,
-                __reserved: 0,
-            },
-            stx_btime: Default::default(),
-            stx_ctime: super::StatxTimestamp {
-                tv_sec: stat.ctime_sec,
-                tv_nsec: stat.ctime_nsec as u32,
-                __reserved: 0,
-            },
-            stx_mtime: super::StatxTimestamp {
-                tv_sec: stat.mtime_sec,
-                tv_nsec: stat.mtime_nsec as u32,
-                __reserved: 0,
-            },
-            stx_rdev_major: 0,
-            stx_rdev_minor: 0,
-            stx_dev_major: 0,
-            stx_dev_minor: 0,
-            ..Default::default()
-        }
-    }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for MountsInode {}
+
+impl InodePages for MountsInode {}
 
 /// /proc/cgroups — 报告内核支持的 cgroup 子系统列表
 /// 当前内核不支持 cgroup，因此仅返回表头行，
@@ -1173,15 +1072,16 @@ impl CgroupsInode {
 }
 
 impl VfsInode for CgroupsInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        if offset > 0 { return 0; }
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let content = b"#subsys_name\thierarchy\tnum_cgroups\tenabled\n";
-        let len = content.len().min(buf.len());
-        buf[..len].copy_from_slice(&content[..len]);
-        len
+        let src = content.get(offset..).unwrap_or_default();
+        let len = src.len().min(buf.len());
+        buf[..len].copy_from_slice(&src[..len]);
+        Ok(len)
     }
+}
 
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+impl InodeMetadata for CgroupsInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
@@ -1192,21 +1092,22 @@ impl VfsInode for CgroupsInode {
             ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    impl_default_statx!();
-    impl_unsupported_ops!(-1);
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
 }
+
+impl InodeDirectory for CgroupsInode {}
+
+impl InodePages for CgroupsInode {}
 
 pub fn mount_procfs() {
     let proc_root = Arc::new(ProcRootInode::new());
     let sys_dir = Arc::new(TmpfsDirInode::new(0o777));
     let kernel_dir = Arc::new(TmpfsDirInode::new(0o777));
     kernel_dir.insert(
-        String::from("tainted"), 
+        String::from("tainted"),
         Arc::new(TmpfsFileInode::new_with_data(b"0\n"))
     );
     kernel_dir.insert(
-        String::from("pid_max"), 
+        String::from("pid_max"),
         Arc::new(TmpfsFileInode::new_with_data(b"32768\n"))
     );
     sys_dir.insert(String::from("kernel"), kernel_dir);
@@ -1217,15 +1118,15 @@ pub fn mount_procfs() {
     proc_root.insert_static(String::from("cgroups"), Arc::new(CgroupsInode::new()));
     let self_dentry = Arc::new(TmpfsDirInode::new(0o777));
     self_dentry.insert(
-        String::from("oom_score_adj"), 
+        String::from("oom_score_adj"),
         Arc::new(TmpfsFileInode::new_with_data(b"0\n"))
     );
     self_dentry.insert(String::from("maps"), Arc::new(TmpfsFileInode::new(0o777)));
-    
+
     proc_root.insert_static(String::from("self"), Arc::new(ProcSelfSymlinkInode::new()));
     // 4. 正式把完整的动态 /proc 挂载到操作系统的 ROOT_DENTRY！
     ROOT_DENTRY.mount_child(String::from("proc"), proc_root);
-   
-    
+
+
     info!("[VFS] /proc/meminfo, uptime, mounts, and /proc/self/maps mounted successfully!");
 }

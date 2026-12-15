@@ -36,9 +36,8 @@ pub fn sys_fchown(fd: usize, owner: u32, group: u32) -> isize {
     if let Some(new_group) = req_group {
         perm.set_gid(new_group);
     }
-    if dentry.inode.set_perm(perm) {
-        0
-    } else {
-        EACCES.as_isize()
-    }
+    dentry
+        .inode
+        .set_perm(perm)
+        .map_or_else(|err| err.as_isize(), |_| 0)
 }

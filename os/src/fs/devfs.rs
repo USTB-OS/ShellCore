@@ -1,3 +1,5 @@
+use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
+use crate::syscall::errno::Errno;
 use super::{VfsInode, Stat, Statx, StatxTimestamp, ROOT_DENTRY};
 use alloc::sync::Arc;
 use alloc::string::String;
@@ -35,7 +37,7 @@ impl UrandomInode {
 
 // 实现 /dev/urandom 的 VfsInode trait
 impl VfsInode for UrandomInode {
-    fn raw_read_at(&self, _offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, _offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let mut seed = self.seed.lock();
         
         for b in buf.iter_mut() {
@@ -44,16 +46,18 @@ impl VfsInode for UrandomInode {
 
             *b = (*seed >> 16) as u8; 
         }
-        buf.len()
+        Ok(buf.len())
     }
-    fn raw_write_at(&self, _offset: usize, buf: &[u8]) -> usize {
+    fn write_at(&self, _offset: usize, buf: &[u8]) -> Result<usize, Errno> {
         // 向 /dev/urandom 写入数据在 Linux 中的语义是“增加系统的熵池”
         // 假装写成功，丢弃数据
-        buf.len()
+        Ok(buf.len())
     }
+}
+
+impl InodeMetadata for UrandomInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
-
     fn get_stat(&self) -> Stat {
         Stat {
             dev: 0,
@@ -99,17 +103,16 @@ impl VfsInode for UrandomInode {
             ..Default::default()
         }
     }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for UrandomInode {}
+
+impl InodePages for UrandomInode {}
 // 实现tty为vfs inode
-impl super::VfsInode for TtyInode {
+impl VfsInode for TtyInode {
     // 读取终端输入
-    fn raw_read_at(&self, _offset: usize, buf: &mut [u8]) -> usize {
-        if buf.is_empty() { return 0; }
+    fn read_at(&self, _offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+        if buf.is_empty() { return Ok(0); }
         // ICRNL 转换 + ECHO 回显在 console 层完成
         let ch = loop {
             if let Some(ch) = console_read_char() {
@@ -118,14 +121,17 @@ impl super::VfsInode for TtyInode {
             suspend_current_and_run_next(); // 无输入时挂起
         };
         buf[0] = ch;
-        1
+        Ok(1)
     }
     // 终端输出
-    fn raw_write_at(&self, _offset: usize, buf: &[u8]) -> usize { 
+    fn write_at(&self, _offset: usize, buf: &[u8]) -> Result<usize, Errno> {
         let str = core::str::from_utf8(buf).unwrap_or("<invalid utf-8>");
         print!("{}", str);
-        buf.len()
+        Ok(buf.len())
     }
+}
+
+impl InodeMetadata for TtyInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> super::Stat {
@@ -138,25 +144,27 @@ impl super::VfsInode for TtyInode {
     }
     // 保持默认/空实现
     fn get_statx(&self) -> super::Statx { stat_to_statx(&self.get_stat()) }
-    fn find(&self, _name: &str) -> Option<Arc<dyn super::VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn super::VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn super::VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for TtyInode {}
+
+impl InodePages for TtyInode {}
 
 pub struct NullInode {
     ino: u64,
 }
 
 impl VfsInode for NullInode {
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize {
-        0 // 读返回 0 (EOF)
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Ok(0)
     }
-    fn raw_write_at(&self, _offset: usize, buf: &[u8]) -> usize {
+    fn write_at(&self, _offset: usize, buf: &[u8]) -> Result<usize, Errno> {
         // 忽略写操作
-        buf.len()
+        Ok(buf.len())
     }
+}
+
+impl InodeMetadata for NullInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
@@ -170,12 +178,11 @@ impl VfsInode for NullInode {
         }
     }
     fn get_statx(&self) -> Statx { stat_to_statx(&self.get_stat()) }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for NullInode {}
+
+impl InodePages for NullInode {}
 
 
 // /dev/zero
@@ -192,15 +199,16 @@ impl ZeroInode {
 }
 
 impl VfsInode for ZeroInode {
-    fn raw_read_at(&self, _offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, _offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         buf.fill(0); // 缓冲区全填 0
-        buf.len()
+        Ok(buf.len())
     }
+    fn write_at(&self, _offset: usize, buf: &[u8]) -> Result<usize, Errno> {
+        Ok(buf.len())
+    }
+}
 
-    fn raw_write_at(&self, _offset: usize, buf: &[u8]) -> usize {
-        buf.len() 
-    }
-    
+impl InodeMetadata for ZeroInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
@@ -214,12 +222,11 @@ impl VfsInode for ZeroInode {
         }
     }
     fn get_statx(&self) -> Statx { stat_to_statx(&self.get_stat()) }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for ZeroInode {}
+
+impl InodePages for ZeroInode {}
 pub struct RtcInode {
     ino: u64,
 }
@@ -233,8 +240,15 @@ impl RtcInode {
 }
 
 impl VfsInode for RtcInode {
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize { 0 }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize { 0 }
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
+    fn write_at(&self, _offset: usize, _buf: &[u8]) -> Result<usize, Errno> {
+        Err(Errno::EINVAL)
+    }
+}
+
+impl InodeMetadata for RtcInode {
     fn get_size(&self) -> usize { 0 }
     fn ino(&self) -> u64 { self.ino }
     fn get_stat(&self) -> Stat {
@@ -248,12 +262,11 @@ impl VfsInode for RtcInode {
         }
     }
     fn get_statx(&self) -> Statx { stat_to_statx(&self.get_stat()) }
-    fn find(&self, _name: &str) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn VfsInode>> { None }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> { None }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize { -1 }
 }
+
+impl InodeDirectory for RtcInode {}
+
+impl InodePages for RtcInode {}
 
 /* 挂载 /dev 设备文件系统
 pub fn mount_devfs() {

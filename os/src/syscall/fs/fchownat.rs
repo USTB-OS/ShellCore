@@ -80,13 +80,11 @@ pub fn sys_fchownat(dirfd: isize, path_ptr: *const u8, owner: u32, group: u32) -
                 perm.set_gid(g);
             }
 
-            if dentry.inode.set_perm(perm) {
-                0
-            } else {
-                EACCES.as_isize()
-            }
+            dentry
+                .inode
+                .set_perm(perm)
+                .map_or_else(|err| err.as_isize(), |_| 0)
         }
-        Err(1) => ENOTDIR.as_isize(),
-        Err(_) => ENOENT.as_isize(),
+        Err(err) => err.as_isize(),
     }
 }

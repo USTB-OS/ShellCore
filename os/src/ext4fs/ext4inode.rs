@@ -2,6 +2,7 @@ use super::{checksum, ext4::Ext4FS, ext4_dir_entry::Ext4DirEntry, get_block_cach
 use crate::drivers::block::cache::PageCache;
 use crate::ext4fs::BLOCK_SZ;
 use crate::fs::VfsInode;
+use crate::syscall::errno::Errno;
 use alloc::string::String;
 use alloc::vec;
 use alloc::{
@@ -944,204 +945,18 @@ impl Ext4Inode {
         result
     }
 
-    pub fn read_dirents(&self) {
-        if !self.is_dir() {
-            return;
-        }
-        let mut offset = 0;
-        let file_size = self.size_snapshot() as usize;
-
-        while offset < file_size {
-            // 1. 先读 8 个字节拿到头部 (inode, rec_len, name_len, file_type)
-            let mut header_buf = [0u8; 8];
-            self.raw_read_at(offset, &mut header_buf);
-
-            let inode_id = u32::from_le_bytes(header_buf[0..4].try_into().unwrap());
-            let rec_len = u16::from_le_bytes(header_buf[4..6].try_into().unwrap()) as usize;
-            let name_len = header_buf[6] as usize;
-
-            if rec_len == 0 {
-                break;
-            } // 防止死循环
-
-            // 2. 如果 inode_id 不为 0，说明这是一个有效的项
-            if inode_id != 0 {
-                // 读取文件名
-                let mut name_buf = vec![0u8; name_len];
-                self.raw_read_at(offset + 8, &mut name_buf);
-                let name = String::from_utf8_lossy(&name_buf);
-                trace!("Found: {}", name);
-            }
-
-            // 3. 将偏移量顺移到下一个目录项的起始位置
-            // 注意：ext4 用 rec_len 来跳跃，这对应了线性表的逻辑
-            offset += rec_len;
-        }
-    }
-    /// 底层原始读取：直接从磁盘块设备读取数据，不经过页缓存
-    pub fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
-        let block_size = BLOCK_SZ as usize;
-        let mut actual_read = 0;
-        let mut curr_offset = offset;
-
-        // 快照决定可读范围；内联符号链接直接从固定的 inode 页复制目标。
-        let file_size_bytes = self.size_snapshot() as usize;
-
-        if self.is_fast_symlink() {
-            return self.read_fast_symlink_at(offset, buf);
-        }
-
-        let end = core::cmp::min(offset + buf.len(), file_size_bytes);
-        if curr_offset >= end {
-            return 0;
-        }
-
-        while curr_offset < end {
-            let inner_block_id = (curr_offset / block_size) as u32;
-            let block_pos = curr_offset % block_size;
-
-            let physical_block_id = self.find_physical_block(inner_block_id);
-            let read_len = core::cmp::min(block_size - block_pos, end - curr_offset);
-
-            if physical_block_id == 0 {
-                // 如果是空洞 (Hole)，填充 0 而不是停止读取
-                // 这样能确保返回给上层的 buffer 长度符合预期，不会因截断导致 ELF 解析失败
-                buf[actual_read..actual_read + read_len].fill(0);
-            } else {
-                let mut temp_buf = alloc::vec![0u8; 4096];
-                self.fs
-                    .block_dev
-                    .read_data_block(physical_block_id as usize, &mut temp_buf);
-                buf[actual_read..actual_read + read_len]
-                    .copy_from_slice(&temp_buf[block_pos..block_pos + read_len]);
-            }
-
-            actual_read += read_len;
-            curr_offset += read_len;
-        }
-
-        actual_read
-    }
-
-    /// 底层原始写入：直接写入磁盘块设备，不经过页缓存
-    pub fn raw_write_at(&self, offset: usize, buf: &[u8]) -> usize {
-        let block_size = BLOCK_SZ as usize;
-        let mut actual_write = 0;
-        let mut curr_offset = offset;
-
-        let old_size_bytes = self.size_snapshot() as usize;
+    /// 仅内联符号链接可绕过文件页缓存，调用方持有 write_lock。
+    pub(super) fn write_fast_symlink(&self, offset: usize, buf: &[u8]) -> usize {
         let end = offset + buf.len();
-        info!(
-            "raw_write_at: ino={} offset={} len={} old_size={}",
-            self.inode_id,
-            offset,
-            buf.len(),
-            old_size_bytes
-        );
-        if self.can_write_fast_symlink(end) {
-            self.modify_disk_inode(|disk_inode| {
-                disk_inode.i_block[offset..end].copy_from_slice(buf);
-
-                if end > old_size_bytes {
-                    disk_inode.i_size_lo = end as u32;
-                    disk_inode.i_size_high = 0;
-                }
-            });
-            return buf.len();
-        }
-        while curr_offset < end {
-            let inner_block_id = (curr_offset / block_size) as u32;
-            let block_pos = curr_offset % block_size;
-
-            let mut physical_block_id = self.find_physical_block(inner_block_id);
-            if physical_block_id == 0 {
-                // 如果块不存在，尝试分配
-                if let Some(new_block_id) = self.fs.alloc_block() {
-                    info!(
-                        "raw_write_at: alloc block {} for logical block {}",
-                        new_block_id, inner_block_id
-                    );
-                    let uses_extents = self
-                        .with_disk_inode(|disk_inode| disk_inode.i_flags & EXT4_EXTENTS_FL != 0);
-                    if !uses_extents {
-                        // 传统的直接块模式
-                        if inner_block_id < 12 {
-                            self.modify_disk_inode(|disk_inode| {
-                                let base = (inner_block_id as usize) * 4;
-                                disk_inode.i_block[base..base + 4]
-                                    .copy_from_slice(&new_block_id.to_le_bytes());
-                                disk_inode.i_blocks_lo += (block_size / 512) as u32;
-                            });
-                            physical_block_id = new_block_id;
-                        } else {
-                            trace!("VFS: write_at - indirect blocks not supported");
-                            // The allocation has not been linked into this inode.
-                            // Return it before reporting the unsupported write.
-                            self.fs.dealloc_block(new_block_id);
-                            break;
-                        }
-                    } else {
-                        // Extent 模式下的块分配
-                        info!(
-                            "raw_write_at: calling add_extent_entry({}, {})",
-                            inner_block_id, new_block_id
-                        );
-                        if let Some(phys) = self.add_extent_entry(inner_block_id, new_block_id) {
-                            physical_block_id = phys;
-                            info!("raw_write_at: add_extent_entry OK, phys={}", phys);
-                        } else {
-                            error!("VFS: write_at - extent allocation failed or not supported for depth > 0");
-                            // `add_extent_entry` did not take ownership of the
-                            // newly allocated data block on failure.
-                            self.fs.dealloc_block(new_block_id);
-                            break;
-                        }
-                    }
-                } else {
-                    trace!("VFS: write_at - no free blocks");
-                    break;
-                }
+        let old_size = self.size_snapshot() as usize;
+        self.modify_disk_inode(|disk_inode| {
+            disk_inode.i_block[offset..end].copy_from_slice(buf);
+            if end > old_size {
+                disk_inode.i_size_lo = end as u32;
+                disk_inode.i_size_high = 0;
             }
-
-            info!(
-                "raw_write_at: write block {} offset={} len={}",
-                physical_block_id,
-                block_pos,
-                core::cmp::min(block_size - block_pos, end - curr_offset)
-            );
-
-            let mut temp_buf = alloc::vec![0u8; 4096];
-            self.fs
-                .block_dev
-                .read_data_block(physical_block_id as usize, &mut temp_buf);
-
-            let write_len = core::cmp::min(block_size - block_pos, end - curr_offset);
-            temp_buf[block_pos..block_pos + write_len]
-                .copy_from_slice(&buf[actual_write..actual_write + write_len]);
-
-            self.fs
-                .block_dev
-                .write_data_block(physical_block_id as usize, &temp_buf);
-
-            actual_write += write_len;
-            curr_offset += write_len;
-        }
-
-        // 更新磁盘 Inode 的 size (以字节为单位)
-        let new_size_bytes = offset + actual_write;
-        info!(
-            "raw_write_at: done actual_write={} new_size={}",
-            actual_write, new_size_bytes
-        );
-
-        if actual_write > 0 && new_size_bytes > old_size_bytes {
-            self.modify_disk_inode(|disk_inode| {
-                disk_inode.i_size_lo = new_size_bytes as u32;
-                disk_inode.i_size_high = (new_size_bytes >> 32) as u32;
-            });
-        }
-
-        actual_write
+        });
+        buf.len()
     }
 
     /// Convert a shallow HTree directory to the ordinary linear layout before
@@ -1165,7 +980,7 @@ impl Ext4Inode {
         }
 
         let mut root = [0u8; BLOCK_SZ];
-        if self.read_at(0, &mut root) != BLOCK_SZ {
+        if self.read_at(0, &mut root) != Ok(BLOCK_SZ) {
             return false;
         }
 
@@ -1231,7 +1046,7 @@ impl Ext4Inode {
             root[tail_offset + 7] = 0xde;
             self.update_dir_block_checksum_if_needed(&mut root);
         }
-        if self.write_at(0, &root) != BLOCK_SZ {
+        if self.write_at(0, &root) != Ok(BLOCK_SZ) {
             return false;
         }
 
@@ -1242,33 +1057,33 @@ impl Ext4Inode {
         true
     }
 
-    pub fn add_dir_entry(&self, name: &str, inode_id: u32, file_type: u8) -> bool {
+    pub fn add_dir_entry(&self, name: &str, inode_id: u32, file_type: u8) -> Result<(), Errno> {
         let _directory_guard = self.dir_mutation_lock.lock();
         if !self.prepare_directory_for_mutation() {
-            return false;
+            return Err(Errno::EIO);
         }
         let file_size_bytes = self.size_snapshot() as usize;
         let name_bytes = name.as_bytes();
         let Some(needed_len) = Ext4DirEntry::record_len(name_bytes.len()) else {
-            return false;
+            return Err(Errno::ENAMETOOLONG);
         };
 
         // 检查是否有同名目录项
         let mut offset = 0;
         let mut buf = alloc::vec![0u8; BLOCK_SZ];
         while offset < file_size_bytes {
-            let read_len = self.read_at(offset, &mut buf);
+            let read_len = self.read_at(offset, &mut buf)?;
             if read_len == 0 {
-                return false;
+                return Err(Errno::EIO);
             }
             let mut block_offset = 0;
             while block_offset < read_len {
                 let Some(dirent) = Ext4DirEntry::from_bytes(&buf[block_offset..read_len]) else {
-                    return false;
+                    return Err(Errno::EIO);
                 };
                 let rec_len = dirent.rec_len() as usize;
                 if dirent.inode() != 0 && dirent.name_bytes() == name_bytes {
-                    return false;
+                    return Err(Errno::EEXIST);
                 }
                 block_offset += rec_len;
             }
@@ -1278,9 +1093,9 @@ impl Ext4Inode {
         // 尝试插入
         offset = 0;
         while offset < file_size_bytes {
-            let read_len = self.read_at(offset, &mut buf);
+            let read_len = self.read_at(offset, &mut buf)?;
             if read_len == 0 {
-                return false;
+                return Err(Errno::EIO);
             }
             buf[read_len..].fill(0);
 
@@ -1289,7 +1104,7 @@ impl Ext4Inode {
                 let (rec_len, real_len, is_checksum_tail) = {
                     let Some(dirent) = Ext4DirEntry::from_bytes(&buf[block_offset..read_len])
                     else {
-                        return false;
+                        return Err(Errno::EIO);
                     };
                     (
                         dirent.rec_len() as usize,
@@ -1310,16 +1125,11 @@ impl Ext4Inode {
                             file_type,
                         )
                     {
-                        return false;
+                        return Err(Errno::EIO);
                     }
 
                     self.update_dir_block_checksum_if_needed(&mut buf);
-                    if self.write_at(offset, &buf) == BLOCK_SZ {
-                        self.commit_dir_lookup_cache_entry(name_bytes, inode_id, file_type);
-                        return true;
-                    }
-                    self.invalidate_dir_lookup_cache();
-                    return false;
+                    return self.commit_dir_block(offset, &buf, name_bytes, inode_id, file_type);
                 }
 
                 block_offset += rec_len;
@@ -1337,7 +1147,7 @@ impl Ext4Inode {
         };
         let entry_rec_len = (BLOCK_SZ - tail_size) as u16;
         if !Ext4DirEntry::write_to(&mut new_buf, inode_id, entry_rec_len, name_bytes, file_type) {
-            return false;
+            return Err(Errno::EIO);
         }
         if tail_size != 0 {
             let tail_off = BLOCK_SZ - tail_size;
@@ -1346,14 +1156,24 @@ impl Ext4Inode {
             new_buf[tail_off + 7] = 0xde;
         }
         self.update_dir_block_checksum_if_needed(&mut new_buf);
-        // raw_write_at 会自动分配新块、插入 extent、更新 inode size
-        let written = self.write_at(file_size_bytes, &new_buf);
-        if written == BLOCK_SZ {
-            self.commit_dir_lookup_cache_entry(name_bytes, inode_id, file_type);
-            true
+        self.commit_dir_block(file_size_bytes, &new_buf, name_bytes, inode_id, file_type)
+    }
+
+    fn commit_dir_block(
+        &self,
+        offset: usize,
+        block: &[u8],
+        name: &[u8],
+        inode_id: u32,
+        file_type: u8,
+    ) -> Result<(), Errno> {
+        let result = self.write_at(offset, block);
+        if result == Ok(BLOCK_SZ) {
+            self.commit_dir_lookup_cache_entry(name, inode_id, file_type);
+            Ok(())
         } else {
             self.invalidate_dir_lookup_cache();
-            false
+            Err(result.err().unwrap_or(Errno::EIO))
         }
     }
 
@@ -1362,7 +1182,7 @@ impl Ext4Inode {
     /// The legacy `lookup_dir_entry` wrapper intentionally still returns an
     /// `Option` for old callers. Dentry lookup uses this checked form so it
     /// can cache only a definitive on-disk miss.
-    pub(crate) fn lookup_dir_entry_checked(&self, name: &str) -> Result<Option<(u32, u8)>, ()> {
+    pub(crate) fn lookup_dir_entry_checked(&self, name: &str) -> Result<Option<(u32, u8)>, Errno> {
         let name_bytes = name.as_bytes();
         if let Some(entry) = self.cached_dir_entry(name_bytes) {
             return Ok(Some(entry));
@@ -1374,16 +1194,17 @@ impl Ext4Inode {
         let mut buf = alloc::vec![0u8; BLOCK_SZ];
         while offset < file_size_bytes {
             let expected_read_len = core::cmp::min(BLOCK_SZ, file_size_bytes - offset);
-            let read_len = self.read_at(offset, &mut buf[..expected_read_len]);
+            let read_len = self.read_at(offset, &mut buf[..expected_read_len])?;
             if read_len != expected_read_len {
-                return Err(());
+                return Err(Errno::EIO);
             }
             let mut block_offset = 0;
             while block_offset < read_len {
                 if read_len - block_offset < 8 {
-                    return Err(());
+                    return Err(Errno::EIO);
                 }
-                let dirent = Ext4DirEntry::from_bytes(&buf[block_offset..read_len]).ok_or(())?;
+                let dirent =
+                    Ext4DirEntry::from_bytes(&buf[block_offset..read_len]).ok_or(Errno::EIO)?;
                 let rec_len = dirent.rec_len() as usize;
                 if dirent.inode() != 0 && dirent.name_bytes() == name_bytes {
                     let entry = (dirent.inode(), dirent.file_type());
@@ -1407,26 +1228,27 @@ impl Ext4Inode {
     }
 
     /// 移除目录项，但不修改 inode 链接计数
-    pub fn remove_dir_entry_only(&self, name: &str) -> Option<(u32, u8)> {
+    pub fn remove_dir_entry_only(&self, name: &str) -> Result<(u32, u8), Errno> {
         let _directory_guard = self.dir_mutation_lock.lock();
         if !self.prepare_directory_for_mutation() {
-            return None;
+            return Err(Errno::EIO);
         }
         let file_size_bytes = self.size_snapshot() as usize;
         let name_bytes = name.as_bytes();
         let mut offset = 0;
         let mut buf = alloc::vec![0u8; BLOCK_SZ];
         while offset < file_size_bytes {
-            let read_len = self.read_at(offset, &mut buf);
+            let read_len = self.read_at(offset, &mut buf)?;
             if read_len == 0 {
-                break;
+                return Err(Errno::EIO);
             }
             buf[read_len..].fill(0);
             let mut block_offset = 0;
             let mut prev_offset = None;
             while block_offset + 8 <= read_len {
                 let (rec_len, inode, file_type, matches_name) = {
-                    let dirent = Ext4DirEntry::from_bytes(&buf[block_offset..read_len])?;
+                    let dirent =
+                        Ext4DirEntry::from_bytes(&buf[block_offset..read_len]).ok_or(Errno::EIO)?;
                     (
                         dirent.rec_len() as usize,
                         dirent.inode(),
@@ -1438,64 +1260,71 @@ impl Ext4Inode {
                     let removed = (inode, file_type);
                     if let Some(previous) = prev_offset {
                         let previous_len = {
-                            let previous_entry =
-                                Ext4DirEntry::from_bytes(&buf[previous..read_len])?;
+                            let previous_entry = Ext4DirEntry::from_bytes(&buf[previous..read_len])
+                                .ok_or(Errno::EIO)?;
                             if previous_entry.is_checksum_tail() {
-                                return None;
+                                return Err(Errno::EIO);
                             }
                             previous_entry.rec_len() as usize
                         };
-                        let merged_len = previous_len.checked_add(rec_len)?;
+                        let merged_len = previous_len.checked_add(rec_len).ok_or(Errno::EIO)?;
                         if merged_len > read_len - previous
                             || !Ext4DirEntry::set_rec_len(
                                 &mut buf[previous..read_len],
                                 merged_len as u16,
                             )
                         {
-                            return None;
+                            return Err(Errno::EIO);
                         }
                     } else if !Ext4DirEntry::set_inode(&mut buf[block_offset..read_len], 0) {
-                        return None;
+                        return Err(Errno::EIO);
                     }
                     self.update_dir_block_checksum_if_needed(&mut buf);
-                    if self.write_at(offset, &buf) == BLOCK_SZ {
+                    let written = self.write_at(offset, &buf);
+                    if written == Ok(BLOCK_SZ) {
                         self.invalidate_dir_lookup_cache();
-                        return Some(removed);
+                        return Ok(removed);
                     }
                     self.invalidate_dir_lookup_cache();
-                    return None;
+                    return Err(written.err().unwrap_or(Errno::EIO));
                 }
                 prev_offset = Some(block_offset);
                 block_offset += rec_len;
             }
             if block_offset != read_len {
-                return None;
+                return Err(Errno::EIO);
             }
             offset += BLOCK_SZ;
         }
-        None
+        Err(Errno::ENOENT)
     }
 
     /// Change the inode referenced by an existing name, returning the old target.
-    pub fn replace_dir_entry(&self, name: &str, inode_id: u32, file_type: u8) -> Option<(u32, u8)> {
+    pub fn replace_dir_entry(
+        &self,
+        name: &str,
+        inode_id: u32,
+        file_type: u8,
+    ) -> Result<(u32, u8), Errno> {
         let _directory_guard = self.dir_mutation_lock.lock();
         if !self.prepare_directory_for_mutation() {
-            return None;
+            return Err(Errno::EIO);
         }
         let file_size_bytes = self.size_snapshot() as usize;
         let name_bytes = name.as_bytes();
         let mut offset = 0;
         let mut buf = alloc::vec![0u8; BLOCK_SZ];
         while offset < file_size_bytes {
-            let read_len = self.read_at(offset, &mut buf);
+            let read_len = self.read_at(offset, &mut buf)?;
             if read_len == 0 {
-                break;
+                return Err(Errno::EIO);
             }
             buf[read_len..].fill(0);
             let mut block_offset = 0;
             while block_offset + 8 <= read_len {
                 let (rec_len, old_inode, old_file_type, matches_name) = {
-                    let dirent = Ext4DirEntry::from_bytes(&buf[block_offset..read_len])?;
+                    let dirent =
+                        Ext4DirEntry::from_bytes(&buf[block_offset..read_len]).ok_or(Errno::EIO)?;
                     (
                         dirent.rec_len() as usize,
                         dirent.inode(),
@@ -1508,58 +1337,59 @@ impl Ext4Inode {
                     if !Ext4DirEntry::set_inode(&mut buf[block_offset..read_len], inode_id)
                         || !Ext4DirEntry::set_file_type(&mut buf[block_offset..read_len], file_type)
                     {
-                        return None;
+                        return Err(Errno::EIO);
                     }
                     self.update_dir_block_checksum_if_needed(&mut buf);
-                    if self.write_at(offset, &buf) == BLOCK_SZ {
+                    let written = self.write_at(offset, &buf);
+                    if written == Ok(BLOCK_SZ) {
                         self.commit_dir_lookup_cache_entry(name_bytes, inode_id, file_type);
-                        return Some(replaced);
+                        return Ok(replaced);
                     }
                     self.invalidate_dir_lookup_cache();
-                    return None;
+                    return Err(written.err().unwrap_or(Errno::EIO));
                 }
                 block_offset += rec_len;
             }
             if block_offset != read_len {
-                return None;
+                return Err(Errno::EIO);
             }
             offset += BLOCK_SZ;
         }
-        None
+        Err(Errno::ENOENT)
     }
 
-    pub fn directory_is_empty(&self) -> bool {
+    pub fn directory_is_empty(&self) -> Result<bool, Errno> {
         let file_size_bytes = self.size_snapshot() as usize;
         let mut offset = 0;
         let mut buf = alloc::vec![0u8; BLOCK_SZ];
         while offset < file_size_bytes {
-            let read_len = self.read_at(offset, &mut buf);
+            let read_len = self.read_at(offset, &mut buf)?;
             if read_len == 0 {
-                return false;
+                return Err(Errno::EIO);
             }
             let mut block_offset = 0;
             while block_offset + 8 <= read_len {
                 let Some(dirent) = Ext4DirEntry::from_bytes(&buf[block_offset..read_len]) else {
-                    return false;
+                    return Err(Errno::EIO);
                 };
                 let rec_len = dirent.rec_len() as usize;
                 if dirent.inode() != 0 {
                     let entry_name = dirent.name_bytes();
                     if entry_name != b"." && entry_name != b".." {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 block_offset += rec_len;
             }
             if block_offset != read_len {
-                return false;
+                return Err(Errno::EIO);
             }
             offset += BLOCK_SZ;
         }
-        true
+        Ok(true)
     }
 
-    pub fn delete_dir_entry(&self, name: &str) -> Option<u32> {
+    pub fn delete_dir_entry(&self, name: &str) -> Result<u32, Errno> {
         let (target_inode_id, _) = self.remove_dir_entry_only(name)?;
         let links = self.fs.decrease_link_count(target_inode_id);
         if links == 0 {
@@ -1569,7 +1399,7 @@ impl Ext4Inode {
             let _orphan = self.fs.get_inode(target_inode_id);
             info!("Inode {} link count is zero; data blocks and inode slot will be released when the last reference is dropped", target_inode_id);
         }
-        Some(target_inode_id)
+        Ok(target_inode_id)
     }
 
     /// Collect every data and external metadata block reachable from an extent
@@ -1692,7 +1522,10 @@ impl Ext4Inode {
     /// 截断/扩展文件到指定大小
     /// - len < 当前大小：释放超出部分的物理块，更新 extent 树
     /// - len > 当前大小：只更新 i_size（稀疏文件，空洞读为零）
-    pub fn truncate(&self, len: usize) -> bool {
+    pub fn truncate(&self, len: usize) -> Result<(), Errno> {
+        if len.div_ceil(BLOCK_SZ) > u32::MAX as usize {
+            return Err(Errno::EFBIG);
+        }
         // 一个 inode-table 块包含多个 inode。必须通过固定的共享元数据页修改，
         // 避免相邻 inode 的 truncate 用过期整页内容互相覆盖。
         let inode_offset = self.disk_inode.offset;
@@ -1712,12 +1545,12 @@ impl Ext4Inode {
             }
             self.size.store(len as u64, Ordering::Release);
             drop(inode_table);
-            return true;
+            return Ok(());
         }
 
         if len == old_size {
             self.size.store(len as u64, Ordering::Release);
-            return true;
+            return Ok(());
         }
 
         // 缩小：第一阶段 — 收集要释放的物理块
@@ -1740,7 +1573,7 @@ impl Ext4Inode {
                     "[ext4 truncate] invalid extent header for inode {}",
                     self.inode_id
                 );
-                return false;
+                return Err(Errno::EIO);
             }
             if len == 0 {
                 let root = disk_inode.i_block;
@@ -1757,7 +1590,7 @@ impl Ext4Inode {
                         "[ext4 truncate] refusing malformed extent tree for inode {}",
                         self.inode_id
                     );
-                    return false;
+                    return Err(Errno::EIO);
                 }
                 disk_inode.i_block.fill(0);
                 let empty_header = Ext4ExtentHeader {
@@ -1771,7 +1604,7 @@ impl Ext4Inode {
                 disk_inode.i_blocks_lo = 0;
             } else if header.eh_depth != 0 {
                 warn!("[ext4 truncate] depth > 0 is not supported");
-                return false;
+                return Err(Errno::EOPNOTSUPP);
             } else {
                 let old_blocks = disk_inode.i_blocks_lo;
                 let max_entries: u16 = 4;
@@ -1894,7 +1727,7 @@ impl Ext4Inode {
             self.fs.dealloc_block(phys);
         }
 
-        true
+        Ok(())
     }
 }
 
@@ -1921,7 +1754,7 @@ impl Drop for Ext4Inode {
         // truncate，否则目标文本会被误当作块号解析。
         if !inline_symlink {
             // 释放全部数据块并清空 extent 树（i_size / i_blocks 一并归零）
-            if !self.truncate(0) {
+            if self.truncate(0).is_err() {
                 // Do not return the inode bitmap slot while its data blocks
                 // are still owned.  Leaving a zero-link inode is recoverable
                 // by fsck; freeing it here would create allocated blocks with

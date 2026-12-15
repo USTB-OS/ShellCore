@@ -66,21 +66,19 @@ fn parse_shebang(data: &[u8]) -> Result<Option<(String, Option<String>)>, isize>
 
 /// Only the first line is relevant for script dispatch.  Keep this separate
 /// from ELF loading so exec never needs a whole-file staging buffer.
-fn read_exec_prefix(file: &dyn File, limit: usize) -> Vec<u8> {
+fn read_exec_prefix(file: &dyn File, limit: usize) -> Result<Vec<u8>, Errno> {
     let size = usize::try_from(file.get_stat().size).unwrap_or(0);
     let mut data = vec![0; size.min(limit)];
     let mut offset = 0;
     while offset < data.len() {
-        let Ok(read) = file.read_kernel_at(offset, &mut data[offset..]) else {
-            break;
-        };
+        let read = file.read_kernel_at(offset, &mut data[offset..])?;
         if read == 0 || read > data.len() - offset {
             break;
         }
         offset += read;
     }
     data.truncate(offset);
-    data
+    Ok(data)
 }
 
 impl TaskStruct {
@@ -159,8 +157,9 @@ impl TaskStruct {
             }
         }
 
-        let Some(app_inode) = open_file(cwd.clone(), path.as_str(), OpenFlags::RDONLY, 0) else {
-            return Self::exec_open_error(cwd, path.as_str());
+        let app_inode = match open_file(cwd.clone(), path.as_str(), OpenFlags::RDONLY, 0) {
+            Ok(inode) => inode,
+            Err(err) => return err.as_isize(),
         };
         let mut executable_path = app_inode.get_dentry().get_full_path();
         let mut executable_file: Arc<dyn File + Send + Sync> = app_inode.clone();
@@ -182,7 +181,10 @@ impl TaskStruct {
             app_inode.inode().get_size()
         );
         let app_name = app_inode.get_dentry().name();
-        let mut executable_prefix = read_exec_prefix(app_inode.as_ref(), 256);
+        let mut executable_prefix = match read_exec_prefix(app_inode.as_ref(), 256) {
+            Ok(prefix) => prefix,
+            Err(err) => return err.as_isize(),
+        };
         let shebang = match parse_shebang(&executable_prefix) {
             Ok(shebang) => shebang,
             Err(error) => return error,
@@ -194,13 +196,9 @@ impl TaskStruct {
                 "[kernel] sys_exec: script '{}' requests interpreter '{}' with option {:?}",
                 app_name, interpreter, optional_arg
             );
-            let Some(inode) = open_file(cwd.clone(), interpreter.as_str(), OpenFlags::RDONLY, 0)
-            else {
-                warn!(
-                    "[kernel] sys_exec: failed to open script interpreter '{}'",
-                    interpreter
-                );
-                return Self::exec_open_error(cwd, interpreter.as_str());
+            let inode = match open_file(cwd.clone(), interpreter.as_str(), OpenFlags::RDONLY, 0) {
+                Ok(inode) => inode,
+                Err(err) => return err.as_isize(),
             };
             executable_path = inode.get_dentry().get_full_path();
             let stat = inode.get_stat();
@@ -220,7 +218,10 @@ impl TaskStruct {
             new_args.push(path.clone());
             new_args.extend(args.into_iter().skip(1));
             args = new_args;
-            let interpreter_prefix = read_exec_prefix(inode.as_ref(), 4);
+            let interpreter_prefix = match read_exec_prefix(inode.as_ref(), 4) {
+                Ok(prefix) => prefix,
+                Err(err) => return err.as_isize(),
+            };
             if interpreter_prefix.len() < 4 || &interpreter_prefix[0..4] != b"\x7fELF" {
                 warn!(
                     "[kernel] sys_exec: script interpreter '{}' is not an ELF executable",
@@ -255,60 +256,6 @@ impl TaskStruct {
             core::arch::asm!("ibar 0");
         }
         0
-    }
-
-    fn exec_open_error(cwd: Arc<crate::fs::Dentry>, path: &str) -> isize {
-        let mut check_path = String::new();
-        if path.starts_with('/') {
-            check_path.push('/');
-        }
-        let components: Vec<&str> = path
-            .split('/')
-            .filter(|component| !component.is_empty() && *component != ".")
-            .collect();
-        for (index, component) in components.iter().enumerate() {
-            if index > 0 && !check_path.ends_with('/') {
-                check_path.push('/');
-            }
-            check_path.push_str(component);
-            let require_dir = index < components.len() - 1 || path.ends_with('/');
-            if require_dir {
-                if let Ok(node) = cwd.find_tree(&check_path, true) {
-                    if (node.inode.get_stat().mode & 0o170000) != 0o040000 {
-                        return Errno::ENOTDIR.as_isize();
-                    }
-                }
-            }
-        }
-
-        let mut current = if path.starts_with('/') {
-            crate::fs::ROOT_DENTRY.clone()
-        } else {
-            cwd
-        };
-        if !components.is_empty() {
-            for component in &components[..components.len() - 1] {
-                if *component == ".." {
-                    if let Some(parent) = current.parent().upgrade() {
-                        current = parent;
-                    }
-                    continue;
-                }
-                let file_type = current.inode.get_stat().mode & 0o170000;
-                if file_type != 0o040000 && file_type != 0o120000 {
-                    return Errno::ENOTDIR.as_isize();
-                }
-                let Some(child) = current.find_child(component) else {
-                    return Errno::ENOENT.as_isize();
-                };
-                current = child;
-            }
-            let file_type = current.inode.get_stat().mode & 0o170000;
-            if file_type != 0o040000 && file_type != 0o120000 {
-                return Errno::ENOTDIR.as_isize();
-            }
-        }
-        Errno::ENOENT.as_isize()
     }
 
     fn install_exec_image(
@@ -353,11 +300,13 @@ impl TaskStruct {
             phent,
             interp_base,
         )) = MemorySet::from_elf_file_with_interp_loader(elf_file, |interp_path| {
-            open_file(cwd.clone(), interp_path, OpenFlags::RDONLY, 0).map(|inode| {
-                has_interp = true;
-                let file: Arc<dyn File + Send + Sync> = inode;
-                file
-            })
+            open_file(cwd.clone(), interp_path, OpenFlags::RDONLY, 0)
+                .ok()
+                .map(|inode| {
+                    has_interp = true;
+                    let file: Arc<dyn File + Send + Sync> = inode;
+                    file
+                })
         })
         else {
             return Err(Errno::ENOEXEC.as_isize());
@@ -383,10 +332,13 @@ impl TaskStruct {
             let mut ptrs = Vec::with_capacity(strings.len());
             for s in strings {
                 *sp -= s.len() + 1;
-                let mut dst = pin_user_writable(mm, *sp as *mut u8, s.len() + 1)
-                    .map_err(|e| e.as_isize())?;
+                let mut dst =
+                    pin_user_writable(mm, *sp as *mut u8, s.len() + 1).map_err(|e| e.as_isize())?;
                 dst.write(s.as_bytes());
-                let nul = dst.segments_mut().next_back().and_then(|segment| segment.last_mut())
+                let nul = dst
+                    .segments_mut()
+                    .next_back()
+                    .and_then(|segment| segment.last_mut())
                     .ok_or(Errno::EFAULT.as_isize())?;
                 *nul = 0;
                 ptrs.push(*sp);

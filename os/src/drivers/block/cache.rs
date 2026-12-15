@@ -12,6 +12,7 @@ use lazy_static::lazy_static;
 use spin::{Mutex, MutexGuard};
 
 use crate::ext4fs::BLOCK_SZ;
+use crate::syscall::errno::Errno;
 use crate::mm::{frame_alloc, FrameTracker, PageSize};
 use crate::sync::RwLock;
 
@@ -82,10 +83,10 @@ pub struct PageCache {
 }
 
 impl PageCache {
-    fn new_loading(block_id: usize, block_device: Arc<dyn BlockDevice>, is_data: bool) -> Self {
+    fn new_loading(block_id: usize, block_device: Arc<dyn BlockDevice>, is_data: bool, frame: FrameTracker) -> Self {
         Self {
             inner: Mutex::new(PageCacheInner {
-                frame: frame_alloc(PageSize::Page4K).unwrap(),
+                frame,
                 dirty: false,
                 state: CacheState::Loading,
                 discarded: false,
@@ -250,24 +251,30 @@ impl PageCacheManager {
         block_id: u64,
         block_device: Arc<dyn BlockDevice>,
         is_data: bool,
-        load_from_disk: bool,
-    ) -> (Arc<PageCache>, bool) {
+        new_frame: Option<FrameTracker>,
+    ) -> Result<Arc<PageCache>, Errno> {
         // 先尝试获取已存在的缓存
         {
             let map = self.page_cache_map.read();
             if let Some(cache) = map.get(&block_id).cloned() {
                 drop(map);
                 cache.touch();
-                return (cache, false);
+                return Ok(cache);
             }
         }
         // 这里释放了 page_cache_map 锁，避免内存不足时回收缓存时死锁
 
         // 旧实现持 page_cache_map 锁创建缓存，现在改为先创建缓存再插入 map
+        let load_from_disk = new_frame.is_none();
+        let frame = match new_frame {
+            Some(frame) => frame,
+            None => frame_alloc(PageSize::Page4K).ok_or(Errno::ENOMEM)?,
+        };
         let cache = Arc::new(PageCache::new_loading(
             block_id as usize,
             block_device.clone(),
             is_data,
+            frame,
         ));
 
         // 条目公开到全局 map 前必须完成初始化，否则并发查找可能把
@@ -291,7 +298,7 @@ impl PageCacheManager {
             drop(map);
             drop(cache);
             existing.touch();
-            return (existing, false);
+            return Ok(existing);
         }
         map.insert(block_id, cache.clone());
         drop(map);
@@ -307,7 +314,7 @@ impl PageCacheManager {
         } else {
             self.data_count.fetch_add(1, Ordering::Relaxed);
         }
-        (cache, true)
+        Ok(cache)
     }
     /// 尝试回收元数据缓存
     fn trim_meta_cache(&self) {
@@ -428,8 +435,8 @@ impl PageCacheManager {
         block_id: usize,
         block_device: Arc<dyn BlockDevice>,
     ) -> Arc<PageCache> {
-        self.get_physical_page(block_id as u64, block_device, false, true)
-            .0
+        self.get_physical_page(block_id as u64, block_device, false, None)
+            .expect("block cache frame allocation failed")
     }
     /// 获取不需要 ino/logical_block 映射的普通文件数据块缓存。
     pub fn get_data_block_cache(
@@ -437,45 +444,21 @@ impl PageCacheManager {
         block_id: usize,
         block_device: Arc<dyn BlockDevice>,
     ) -> Arc<PageCache> {
-        self.get_physical_page(block_id as u64, block_device, true, true)
-            .0
+        self.get_physical_page(block_id as u64, block_device, true, None)
+            .expect("block cache frame allocation failed")
     }
-    /// 封装原本 SharedPageCacheManager 的功能，获取数据块缓存
+    /// 新块由调用方在分配磁盘块之前预留页帧。旧块在缓存未命中时才分配。
     pub fn get_page_cache(
         &self,
         ino: u64,
         logical_block: usize,
         physical_block: u64,
         block_device: Arc<dyn BlockDevice>,
-    ) -> (Arc<PageCache>, bool) {
-        self.page_cache_id_map
-            .lock()
-            .insert((ino, logical_block), physical_block);
-        self.get_physical_page(physical_block, block_device, true, true)
-    }
-    /// 获取一个空白页缓存
-    pub fn get_new_page_cache(
-        &self,
-        ino: u64,
-        logical_block: usize,
-        physical_block: u64,
-        block_device: Arc<dyn BlockDevice>,
-    ) -> Arc<PageCache> {
-        self.page_cache_id_map
-            .lock()
-            .insert((ino, logical_block), physical_block);
-        let (cache, created) =
-            self.get_physical_page(physical_block, block_device, true, false);
-        // alloc_block() 返回的块应当不在缓存中：dealloc_block() 会在块
-        // 回到位图前作废旧缓存。若不变量被破坏，保留已有缓存内容比无条件
-        // 清零安全，后者会直接破坏仍被其它路径使用的物理块。
-        if created {
-            let mut inner = cache.lock();
-            inner.frame.get_bytes_array().fill(0);
-            inner.dirty = true;
-            inner.state = CacheState::Dirty;
-        }
-        cache
+        new_frame: Option<FrameTracker>,
+    ) -> Result<Arc<PageCache>, Errno> {
+        let cache = self.get_physical_page(physical_block, block_device, true, new_frame)?;
+        self.page_cache_id_map.lock().insert((ino, logical_block), physical_block);
+        Ok(cache)
     }
 
     /// 按文件逻辑块查询已经存在的缓存页，不创建缓存，也不访问文件系统 extent。

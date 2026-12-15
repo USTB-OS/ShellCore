@@ -20,14 +20,7 @@ const MREMAP_MAYMOVE: usize = 0x1;
 fn mmap_anonymous(addr: usize, length: usize, flags: usize) -> isize {
     syscall6(
         SYSCALL_MMAP,
-        [
-            addr,
-            length,
-            PROT_READ_WRITE,
-            flags,
-            usize::MAX,
-            0,
-        ],
+        [addr, length, PROT_READ_WRITE, flags, usize::MAX, 0],
     )
 }
 
@@ -140,7 +133,10 @@ fn mapping_query_regression() -> i32 {
     let middle = base + PAGE_SIZE;
     // Querying lazy pages must not fault them in. Round the last partial page up.
     let query = |buf: &mut [u8; 3]| {
-        syscall(SYS_MINCORE, [base, 2 * PAGE_SIZE + 1, buf.as_mut_ptr() as usize])
+        syscall(
+            SYS_MINCORE,
+            [base, 2 * PAGE_SIZE + 1, buf.as_mut_ptr() as usize],
+        )
     };
     let mut bits = [0xff; 3];
     let lazy = query(&mut bits) == 0 && bits == [0; 3];
@@ -153,12 +149,19 @@ fn mapping_query_regression() -> i32 {
     let intact = unsafe { core::ptr::read_volatile(middle as *const u8) } == 42;
     let writable = syscall(SYS_MPROTECT, [middle, PAGE_SIZE, PROT_READ_WRITE]);
     let restored = syscall(SYS_MINCORE, [middle, PAGE_SIZE, middle]);
-    if readonly != 0 || denied != EFAULT || !intact || writable != 0 || restored != 0
+    if readonly != 0
+        || denied != EFAULT
+        || !intact
+        || writable != 0
+        || restored != 0
         || unsafe { core::ptr::read_volatile(middle as *const u8) } != 1
-        || query(&mut bits) != 0 || bits != [0, 1, 0]
+        || query(&mut bits) != 0
+        || bits != [0, 1, 0]
     {
-        println!("MAPPING_QUERY_REGRESSION split failed ro={} denied={} rw={} restored={} bits={:?}",
-            readonly, denied, writable, restored, bits);
+        println!(
+            "MAPPING_QUERY_REGRESSION split failed ro={} denied={} rw={} restored={} bits={:?}",
+            readonly, denied, writable, restored, bits
+        );
         return 1;
     }
     let bad_output = syscall(SYS_MINCORE, [base, PAGE_SIZE, 1]);
@@ -207,10 +210,7 @@ fn mremap_zero_copy_regression() -> i32 {
 
     unsafe {
         core::ptr::write_volatile(old as *mut usize, 0x0123_4567_89ab_cdef);
-        core::ptr::write_volatile(
-            (old + PAGE_SIZE) as *mut usize,
-            0xfedc_ba98_7654_3210,
-        );
+        core::ptr::write_volatile((old + PAGE_SIZE) as *mut usize, 0xfedc_ba98_7654_3210);
     }
 
     let moved = syscall6(
@@ -245,10 +245,7 @@ fn mremap_zero_copy_regression() -> i32 {
     }
 
     unsafe {
-        core::ptr::write_volatile(
-            (moved + 2 * PAGE_SIZE) as *mut usize,
-            0xa5a5_a5a5_a5a5_a5a5,
-        );
+        core::ptr::write_volatile((moved + 2 * PAGE_SIZE) as *mut usize, 0xa5a5_a5a5_a5a5_a5a5);
     }
     let tail = unsafe { core::ptr::read_volatile((moved + 2 * PAGE_SIZE) as *const usize) };
     if tail != 0xa5a5_a5a5_a5a5_a5a5 {
@@ -312,6 +309,22 @@ fn memfd_frame_regression() -> i32 {
             [fd, dst.as_mut_ptr() as usize, dst.len(), size - 4, 0, 0],
         );
         let position = syscall(62, [fd, 0, 1]);
+        let mut hole = [0xffu8; 4];
+        let shrunk = syscall(46, [fd, size - 1, 0]);
+        let extended = syscall(46, [fd, size + 3, 0]);
+        let zeroed = syscall6(
+            67,
+            [fd, hole.as_mut_ptr() as usize, hole.len(), size - 1, 0, 0],
+        );
+        if shrunk != 0 || extended != 0 || zeroed != 4 || hole != [0; 4] {
+            println!(
+                "MEMFD_FRAME_REGRESSION truncate {:?} {:?}",
+                [shrunk, extended, zeroed],
+                hole
+            );
+            close(fd);
+            return 1;
+        }
         close(fd);
         if position != 0 || written != 4 || received != 6 || dst != *b"\0\0abcd" {
             println!(
@@ -322,6 +335,140 @@ fn memfd_frame_regression() -> i32 {
         }
     }
     println!("MEMFD_FRAME_REGRESSION pass");
+    0
+}
+
+// Shared page writes and positioned reads must see the same cached frame.
+fn shared_page_regression(fd: usize) -> bool {
+    const MAP_SHARED: usize = 1;
+    if syscall(46, [fd, PAGE_SIZE, 0]) != 0 {
+        return false;
+    }
+    let addr = syscall6(
+        SYSCALL_MMAP,
+        [0, PAGE_SIZE, PROT_READ_WRITE, MAP_SHARED, fd, 0],
+    );
+    if addr < 0 {
+        return false;
+    }
+    let last = (addr as usize + PAGE_SIZE - 1) as *mut u8;
+    let zero = unsafe { last.read_volatile() } == 0;
+    unsafe { last.write_volatile(0x5a) };
+    let mut byte = 0u8;
+    let n = syscall6(
+        67,
+        [fd, &mut byte as *mut u8 as usize, 1, PAGE_SIZE - 1, 0, 0],
+    );
+    let unmapped = syscall(SYSCALL_MUNMAP, [addr as usize, PAGE_SIZE, 0]);
+    zero && n == 1 && byte == 0x5a && unmapped == 0
+}
+
+fn inode_io_regression() -> i32 {
+    const AT_FDCWD: usize = (-100isize) as usize;
+    let open =
+        |path: &[u8], flags| syscall6(56, [AT_FDCWD, path.as_ptr() as usize, flags, 0o600, 0, 0]);
+    let invalid = b"invalid";
+    let write = |fd: usize| syscall(64, [fd, invalid.as_ptr() as usize, invalid.len()]);
+    let adj = open(b"/proc/self/oom_score_adj\0", 2);
+    let info = open(b"/proc/meminfo\0", 2);
+    let missing = open(b"/proc/no-such-vfs-entry\0", 0);
+    let not_dir = open(b"/proc/meminfo/child\0", 0);
+    if adj < 0 || info < 0 || missing != -2 || not_dir != -20 {
+        println!(
+            "INODE_IO_REGRESSION open {:?}",
+            [adj, info, missing, not_dir]
+        );
+        return 1;
+    }
+    let invalid_write = write(adj as usize);
+    let readonly = write(info as usize);
+    let metadata = [
+        syscall(46, [info as usize, 0, 0]),
+        syscall(52, [info as usize, 0o644, 0]),
+        syscall6(88, [info as usize, 0, 0, 0, 0, 0]),
+    ];
+    if metadata != [-30; 3] {
+        println!("INODE_IO_REGRESSION readonly {:?}", metadata);
+        return 1;
+    }
+    let mut buf = [0u8; 8];
+    let still_readable = read(info as usize, &mut buf);
+    close(adj as usize);
+    close(info as usize);
+    if invalid_write != -22 || readonly != -30 || still_readable <= 0 {
+        println!(
+            "INODE_IO_REGRESSION proc {:?}",
+            [invalid_write, readonly, still_readable]
+        );
+        return 1;
+    }
+
+    // Ext4 logical block numbers are 32 bits. A failed write must not extend the file.
+    let path = b"/vfs-io-regression\0";
+    if open(path, 0) != -2 {
+        println!("INODE_IO_REGRESSION test path already in use");
+        return 1;
+    }
+    let fd = open(path, 0o102);
+    if fd < 0 {
+        println!("INODE_IO_REGRESSION create {}", fd);
+        return 1;
+    }
+    let fd = fd as usize;
+    let metadata = [
+        syscall(46, [fd, usize::MAX, 0]),
+        syscall(46, [fd, 1usize << 45, 0]),
+        syscall(52, [fd, 0o600, 0]),
+        syscall6(88, [fd, 0, 0, 0, 0, 0]),
+    ];
+    if metadata != [-22, -27, 0, 0] {
+        println!("INODE_IO_REGRESSION metadata {:?}", metadata);
+        return 1;
+    }
+    let huge = syscall6(68, [fd, invalid.as_ptr() as usize, 1, 1usize << 44, 0, 0]);
+    let size = syscall(62, [fd, 0, 2]);
+    let written = write(fd);
+    let received = syscall6(67, [fd, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0]);
+    if !shared_page_regression(fd) {
+        println!("INODE_IO_REGRESSION ext4 shared page");
+        return 1;
+    }
+    close(fd);
+    let removed = syscall(35, [AT_FDCWD, path.as_ptr() as usize, 0]);
+    if [huge, size, written, received, removed] != [-27, 0, 7, 7, 0] || &buf[..7] != invalid {
+        println!(
+            "INODE_IO_REGRESSION ext4 {:?}",
+            [huge, size, written, received, removed]
+        );
+        return 1;
+    }
+    let dir = b"/tmp/vfs-dir-regression\0".as_ptr() as usize;
+    let child = b"/tmp/vfs-dir-regression/child\0";
+    if syscall(34, [AT_FDCWD, dir, 0o700]) != 0 {
+        println!("INODE_IO_REGRESSION mkdir failed");
+        return 1;
+    }
+    let child_fd = open(child, 0o102);
+    if child_fd < 0 {
+        println!("INODE_IO_REGRESSION create child {}", child_fd);
+        return 1;
+    }
+    if !shared_page_regression(child_fd as usize) {
+        println!("INODE_IO_REGRESSION tmpfs shared page");
+        return 1;
+    }
+    close(child_fd as usize);
+    let directory = [
+        syscall(35, [AT_FDCWD, dir, 0x200]),
+        syscall(35, [AT_FDCWD, child.as_ptr() as usize, 0]),
+        syscall(35, [AT_FDCWD, child.as_ptr() as usize, 0]),
+        syscall(35, [AT_FDCWD, dir, 0x200]),
+    ];
+    if directory != [-39, 0, -2, 0] {
+        println!("INODE_IO_REGRESSION directory {:?}", directory);
+        return 1;
+    }
+    println!("INODE_IO_REGRESSION pass");
     0
 }
 
@@ -345,7 +492,14 @@ fn file_io_regression() -> i32 {
     close(tx);
     let eof = read(rx, &mut dst);
     close(rx);
-    let results = [empty, positioned_write, sent, positioned_read, received, eof];
+    let results = [
+        empty,
+        positioned_write,
+        sent,
+        positioned_read,
+        received,
+        eof,
+    ];
     if results != [-11, -29, 1, -29, 1, 0] || dst[0] != b'x' {
         println!("FILE_IO_REGRESSION pipe {:?}", results);
         return 1;
@@ -416,7 +570,8 @@ fn file_io_regression() -> i32 {
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if file_io_regression() != 0
+    if inode_io_regression() != 0
+        || file_io_regression() != 0
         || user_access_regression() != 0
         || mapping_query_regression() != 0
         || mremap_zero_copy_regression() != 0
@@ -432,7 +587,10 @@ fn main() -> i32 {
     for (round, slot) in pids.iter_mut().enumerate() {
         let pid = fork();
         if pid < 0 {
-            println!("MM_CLONE_REGRESSION fork failed round={} ret={}", round, pid);
+            println!(
+                "MM_CLONE_REGRESSION fork failed round={} ret={}",
+                round, pid
+            );
             return 1;
         }
         if pid == 0 {

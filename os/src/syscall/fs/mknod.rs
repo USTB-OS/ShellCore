@@ -36,13 +36,16 @@ pub fn sys_mknod(dirfd: isize, path: *const u8, mode: u32, _dev: u64) -> isize {
         }
     };
 
-    if start_dentry.find_tree(&path_str, true).is_ok() {
-        return EEXIST.as_isize();
+    match start_dentry.find_tree(&path_str, true) {
+        Ok(_) => return EEXIST.as_isize(),
+        Err(ENOENT) => {}
+        Err(err) => return err.as_isize(),
     }
 
     let parent = parent_path(&path_str);
-    let Ok(parent_dentry) = start_dentry.find_tree(&parent, true) else {
-        return ENOENT.as_isize();
+    let parent_dentry = match start_dentry.find_tree(&parent, true) {
+        Ok(parent) => parent,
+        Err(err) => return err.as_isize(),
     };
     if (parent_dentry.inode.get_stat().mode & S_IFMT) != 0o040000 {
         return ENOTDIR.as_isize();
@@ -51,13 +54,11 @@ pub fn sys_mknod(dirfd: isize, path: *const u8, mode: u32, _dev: u64) -> isize {
     match mode & S_IFMT {
         crate::fs::S_IFIFO => {
             let name = file_name(&path_str);
-            create_fifo_in_dentry(&parent_dentry, name, mode);
-            0
+            create_fifo_in_dentry(&parent_dentry, name, mode).map_or_else(|err| err.as_isize(), |_| 0)
         }
         0o100000 => {
             let name = file_name(&path_str);
-            create_file_in_dentry(&parent_dentry, name, mode);
-            0
+            create_file_in_dentry(&parent_dentry, name, mode).map_or_else(|err| err.as_isize(), |_| 0)
         }
         _ => ENOSYS.as_isize(),
     }

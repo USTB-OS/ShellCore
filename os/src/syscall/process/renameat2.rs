@@ -40,10 +40,14 @@ pub fn sys_renameat2(
     let cwd = fs.exclusive_access().get_pwd();
 
     // 找到新老父目录的内存 Dentry
-    if let (Ok(old_parent), Ok(new_parent)) = (
+    let (old_parent, new_parent) = match (
         cwd.find_tree(&old_parent_path, true),
         cwd.find_tree(&new_parent_path, true),
     ) {
+        (Ok(old), Ok(new)) => (old, new),
+        (Err(err), _) | (_, Err(err)) => return err.as_isize(),
+    };
+    {
         // 判断是否在同一个目录下操作（如同目录内重命名 mv /a/foo /a/bar）
         let same_dir = Arc::ptr_eq(&old_parent, &new_parent);
 
@@ -59,19 +63,9 @@ pub fn sys_renameat2(
                 return EBUSY.as_isize();
             }
 
-            // Materialize an uncached source without publishing any namespace change yet.
-            let moved_dentry = old_parent
-                .children
-                .lock()
-                .get(&old_name)
-                .cloned()
-                .or_else(|| {
-                    old_parent.inode.find(&old_name).map(|inode| {
-                        crate::fs::Dentry::new(old_name.clone(), inode, Arc::downgrade(&old_parent))
-                    })
-                });
-            let Some(moved_dentry) = moved_dentry else {
-                return ENOENT.as_isize();
+            let moved_dentry = match old_parent.find_lower_child_locked(&old_name) {
+                Ok(dentry) => dentry,
+                Err(err) => return err.as_isize(),
             };
 
             if (moved_dentry.inode.get_stat().mode & 0o170000) == 0o040000 && !same_dir {
@@ -91,16 +85,7 @@ pub fn sys_renameat2(
                 flags & RENAME_NOREPLACE != 0,
             );
             if let Err(error) = disk_result {
-                return match error {
-                    RenameError::NotFound => ENOENT.as_isize(),
-                    RenameError::Exists => EEXIST.as_isize(),
-                    RenameError::NotDir => ENOTDIR.as_isize(),
-                    RenameError::IsDir => EISDIR.as_isize(),
-                    RenameError::NotEmpty => ENOTEMPTY.as_isize(),
-                    RenameError::CrossDevice => EXDEV.as_isize(),
-                    RenameError::Invalid => EINVAL.as_isize(),
-                    RenameError::Io => EIO.as_isize(),
-                };
+                return error.as_isize();
             }
 
             // Commit the cache update only after the filesystem operation succeeded.
@@ -156,5 +141,4 @@ pub fn sys_renameat2(
         }
     }
 
-    ENOENT.as_isize()
 }

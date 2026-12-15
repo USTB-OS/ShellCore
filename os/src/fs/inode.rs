@@ -165,25 +165,6 @@ impl OSInode {
     pub fn inode(&self) -> &Arc<dyn VfsInode> {
         &self.dentry.inode
     }
-    pub fn set_time(&self, atime: &TimeSpec, mtime: &TimeSpec) -> isize {
-        self.inode().set_time(atime, mtime)
-    }
-    pub fn read_all(&self) -> alloc::vec::Vec<u8> {
-        // 1. 获取文件总大小
-        let size = self.inode().get_size();
-        trace!("[kernel] read_all: size={}", size);
-        // 2. 准备缓冲区
-        let mut buffer = alloc::vec![0u8; size];
-        // 3. 从偏移量 0 开始读取
-        let read_len = self.inode().read_at(0, &mut buffer);
-        trace!("[kernel] read_all: read_len={}", read_len);
-
-        // 理论上 read_len 应该等于 size
-        if read_len != size {
-            buffer.truncate(read_len);
-        }
-        buffer
-    }
     pub fn get_dentry(&self) -> Arc<Dentry> {
         self.dentry.clone()
     }
@@ -230,7 +211,11 @@ impl File for OSInode {
         offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
         let mut total = 0;
         for slice in buf.segments_mut() {
-            let n = inode.read_at(offset + total, slice);
+            let n = match inode.read_at(offset + total, slice) {
+                Ok(n) => n,
+                Err(err) if total == 0 => return Err(err),
+                Err(_) => break,
+            };
             total += n;
             if n < slice.len() {
                 break;
@@ -241,7 +226,7 @@ impl File for OSInode {
 
     fn read_kernel_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
-        Ok(self.inode().read_at(offset, buf))
+        self.inode().read_at(offset, buf)
     }
 
     fn write_at(&self, offset: usize, buf: UserBuffer) -> Result<usize, Errno> {
@@ -249,7 +234,11 @@ impl File for OSInode {
         offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
         let mut total = 0;
         for slice in buf.segments() {
-            let n = inode.write_at(offset + total, slice);
+            let n = match inode.write_at(offset + total, slice) {
+                Ok(n) => n,
+                Err(err) if total == 0 => return Err(err),
+                Err(_) => break,
+            };
             total += n;
             if n < slice.len() {
                 break;
@@ -289,11 +278,10 @@ impl File for OSInode {
             // fully validated. A malformed lower implementation cannot make
             // us silently skip records on the next call.
             let mut next_offset = *offset;
-            let read_bytes = self.inode().getdents(&mut next_offset, buf);
-            if read_bytes < 0 {
-                return read_bytes;
-            }
-            let read_bytes = read_bytes as usize;
+            let read_bytes = match self.inode().getdents(&mut next_offset, buf) {
+                Ok(n) => n,
+                Err(err) => return err.as_isize(),
+            };
             if !validate_dirent_records(buf, read_bytes) {
                 return crate::syscall::errno::Errno::EIO.as_isize();
             }
@@ -365,11 +353,15 @@ impl File for OSInode {
         Some(self.dentry.clone())
     }
 
+    fn set_time(&self, atime: &TimeSpec, mtime: &TimeSpec) -> Result<(), Errno> {
+        self.inode().set_time(atime, mtime)
+    }
+
     fn get_perm(&self) -> crate::auth::PermStat {
         self.inode().get_perm()
     }
 
-    fn set_perm(&self, perm: PermStat) -> bool {
+    fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         self.inode().set_perm(perm)
     }
 
@@ -423,16 +415,16 @@ impl File for OSInode {
         new_offset as isize
     }
 
-    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
+    fn get_shared_page(&self, page_offset: usize) -> Result<Arc<crate::fs::PageCache>, Errno> {
         // 转发给底层的具体文件系统 Inode
         self.inode().get_shared_page(page_offset)
     }
 
-    fn get_file_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
+    fn get_file_page(&self, page_offset: usize) -> Result<Option<Arc<crate::fs::PageCache>>, Errno> {
         self.inode().get_file_page(page_offset)
     }
 
-    fn truncate(&self, len: usize) -> bool {
+    fn truncate(&self, len: usize) -> Result<(), Errno> {
         self.inode().truncate(len)
     }
 
@@ -492,7 +484,7 @@ pub fn open_file(
     path: &str,
     flags: OpenFlags,
     mode: u32,
-) -> Option<Arc<OSInode>> {
+) -> Result<Arc<OSInode>, Errno> {
     warn!(
         "VFS: pid{} open_file - path='{}', flags={:?},cwd={}",
         current_task().unwrap().getpid(),
@@ -506,40 +498,16 @@ pub fn open_file(
         base // 相对路径，从 base 开始
     };
 
-    // 使用全局 Dentry 树递归查找路径，并自动填充缓存
-    // 1. 查找文件是否已存在
-    let target_dentry = if let Ok(dentry) = start_node.find_tree(path, !flags.is_nofollow()) {
-        Some(dentry)
-    } else {
-        None
-    };
-    // 2.1 若不存在
-    // 2.1.1 若文件不需要创建，返回 None
-    if target_dentry.is_none() {
-        // 文件不存在，且没有创建标志，返回 None
-        if !flags.should_create() {
-            return None;
+    let target_dentry = match start_node.find_tree(path, !flags.is_nofollow()) {
+        Ok(dentry) => dentry,
+        Err(Errno::ENOENT) if flags.should_create() => {
+            let parent = start_node.find_tree(&parent_path(path), true)?;
+            create_file_in_dentry(&parent, file_name(path), mode)?
         }
-        // 创建新文件的逻辑（简化处理，只创建空文件）
-        // 2.1.2 创建新文件
-        let parent_path = parent_path(path);
-        let Ok(parent_dentry) = start_node.find_tree(&parent_path, true) else {
-            return None;
-        };
-        let file_name = file_name(path);
-        let new_dentry = create_file_in_dentry(&parent_dentry, file_name, mode);
-        let (readable, writable) = flags.read_write();
-        return Some(Arc::new(OSInode::new(
-            readable,
-            writable,
-            flags.contains(OpenFlags::APPEND),
-            new_dentry,
-        )));
-    }
-    // 2.2 若存在，直接返回对应的 OSInode
-    let target_dentry = target_dentry.unwrap();
+        Err(err) => return Err(err),
+    };
     let (readable, writable) = flags.read_write();
-    Some(Arc::new(OSInode::new(
+    Ok(Arc::new(OSInode::new(
         readable,
         writable,
         flags.contains(OpenFlags::APPEND),
@@ -547,36 +515,10 @@ pub fn open_file(
     )))
 }
 
-pub fn make_dir(path: &str, _mode: u32) -> Option<u32> {
-    // 获取目标路径的起点
-    let start = if path.starts_with('/') {
-        ROOT_DENTRY.clone()
-    } else {
-        let task = current_task().unwrap();
-        let fs = task.inner_exclusive_access().fs.clone();
-        let fs = fs.exclusive_access();
-        fs.get_pwd()
-    };
-    // 从起点开始检查目标路径是否已存在
-    if let Ok(_) = start.find_tree(path, true) {
-        info!("VFS: make_dir - target '{}' already exists", path);
-        return None;
-    }
-    let parent_path = parent_path(path);
-    let Ok(parent_dentry) = start.find_tree(&parent_path, true) else {
-        info!(
-            "VFS: make_dir - parent path '{}' does not exist",
-            parent_path
-        );
-        return None;
-    };
-    let dir_name = file_name(path);
-    info!(
-        "VFS: make_dir - creating directory '{}' in parent '{}'",
-        dir_name, parent_path
-    );
-    let new_dentry = create_dir_in_dentry(&parent_dentry, dir_name, _mode);
-    Some(new_dentry.inode.get_stat().ino as u32)
+pub fn make_dir(start: &Arc<Dentry>, path: &str, mode: u32) -> Result<(), Errno> {
+    let parent = start.find_tree(&parent_path(path), true)?;
+    create_dir_in_dentry(&parent, file_name(path), mode)?;
+    Ok(())
 }
 
 /// List all apps in the root directory
@@ -584,10 +526,9 @@ pub fn list_apps() {
     println!("/**** APPS ****");
     let mut buf = [0u8; 4096];
     let mut file_offset = 0;
-    let len = ROOT_DENTRY.inode.getdents(&mut file_offset, &mut buf);
-    if len > 0 {
+    if let Ok(len) = ROOT_DENTRY.inode.getdents(&mut file_offset, &mut buf) {
         let mut offset = 0;
-        while offset < len as usize {
+        while offset < len {
             let entry = unsafe { &*(buf[offset..].as_ptr() as *const super::DirEntry) };
             if entry.d_reclen == 0 {
                 break;

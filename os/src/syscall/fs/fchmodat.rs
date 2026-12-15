@@ -49,13 +49,11 @@ pub fn sys_fchmodat(dirfd: isize, path_ptr: *const u8, mode: u32) -> isize {
             let new_mode = (perm.mode.bits() & !0o7777) | (mode as u16 & 0o7777);
             perm.set_mode(crate::auth::FileMode::from_bits_truncate(new_mode));
 
-            if dentry.inode.set_perm(perm) {
-                0
-            } else {
-                EACCES.as_isize()
-            }
+            dentry
+                .inode
+                .set_perm(perm)
+                .map_or_else(|err| err.as_isize(), |_| 0)
         }
-        Err(1) => ENOTDIR.as_isize(),
-        Err(_) => ENOENT.as_isize(),
+        Err(err) => err.as_isize(),
     }
 }

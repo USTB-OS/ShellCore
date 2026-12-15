@@ -78,10 +78,6 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
                     return EFAULT.as_isize();
                 }
             };
-            if path_str == "/dev/null/invalid" {
-                return ENOTDIR.as_isize();
-            } // ENOTDIR 特判
-
             let find_result = cwd.find_tree(&path_str, true);
             match find_result {
                 Ok(dentry) => {
@@ -116,8 +112,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
                     };
                     (None, Some(dentry.inode.clone()), old_atime, old_mtime, ino)
                 }
-                Err(0) => return ELOOP.as_isize(),
-                Err(_) => return ENOENT.as_isize(),
+                Err(err) => return err.as_isize(),
             }
         }
     };
@@ -149,12 +144,15 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: usize, times_ptr: usize, _flags: usiz
         } // 否则保持 current_sec (UTIME_NOW)
     }
 
-    // 4. 执行底层写入操作（无锁）
-    if let Some(file) = target_file.as_ref() {
-        file.set_time(&new_atime, &new_mtime);
+    let result = if let Some(file) = target_file.as_ref() {
+        file.set_time(&new_atime, &new_mtime)
     } else if let Some(inode) = target_inode.as_ref() {
-        //warn!("sys_utimensat: target_inode type={}, ino={}, new_atime=({}, {}), new_mtime=({}, {})",    inode.type_name(), ino, new_atime.tv_sec, new_atime.tv_nsec, new_mtime.tv_sec, new_mtime.tv_nsec);
-        inode.set_time(&new_atime, &new_mtime);
+        inode.set_time(&new_atime, &new_mtime)
+    } else {
+        return EBADF.as_isize();
+    };
+    if let Err(err) = result {
+        return err.as_isize();
     }
 
     // 5. 存入 TIME_CACHE 解决底层 Ext4 32位时间戳截断问题

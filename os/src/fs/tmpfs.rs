@@ -1,4 +1,5 @@
-use super::{Stat, Statx, VfsInode};
+use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
+use super::{Stat, VfsInode};
 use crate::auth::{FileMode, PermStat};
 use crate::drivers::loopdev::*;
 use crate::fs::devfs::NullInode;
@@ -55,18 +56,26 @@ impl TmpfsFileInode {
         }
     }
 
+    fn page_for_write(pages: &mut BTreeMap<usize, FrameTracker>, index: usize) -> Option<&FrameTracker> {
+        use alloc::collections::btree_map::Entry;
+        Some(match pages.entry(index) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(frame_alloc(Page4K)?),
+        })
+    }
+
     pub fn new_with_data(data: &[u8]) -> Self {
         let inode = Self::new(0o777);
-        inode.write_at(0, data);
+        assert_eq!(inode.write_at(0, data), Ok(data.len()), "incomplete tmpfs boot file");
         inode
     }
 }
 
-impl super::VfsInode for TmpfsFileInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+impl VfsInode for TmpfsFileInode {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let size = *self.size.lock();
         if offset >= size {
-            return 0;
+            return Ok(0);
         }
         let read_len = core::cmp::min(buf.len(), size - offset);
 
@@ -91,47 +100,34 @@ impl super::VfsInode for TmpfsFileInode {
             current_offset += bytes_to_read;
             buf_idx += bytes_to_read;
         }
-        read_len
+        Ok(read_len)
     }
-
     // 2. 适配页缓存的文件写入（支持动态自动扩容分配物理页）
-    fn raw_write_at(&self, offset: usize, buf: &[u8]) -> usize {
+    fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, Errno> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        offset.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
         let mut size = self.size.lock();
         let mut pages = self.pages.lock();
-        let end_offset = offset + buf.len();
-
-        let mut current_offset = offset;
-        let mut buf_idx = 0;
-
-        while buf_idx < buf.len() {
-            let page_idx = current_offset / PAGE_SIZE;
-            let page_inner_offset = current_offset % PAGE_SIZE;
-            let bytes_to_write = core::cmp::min(buf.len() - buf_idx, PAGE_SIZE - page_inner_offset);
-
-            // 如果这一页还没创建，直接调用内核页分配器占领一个物理页
-            let frame = pages.entry(page_idx).or_insert_with(|| {
-                crate::mm::frame_alloc(Page4K)
-                    .expect("[Tmpfs] Failed to allocate physical page frame")
-            });
-
-            let dest = &mut frame.get_bytes_array()
-                [page_inner_offset..page_inner_offset + bytes_to_write];
-            dest.copy_from_slice(&buf[buf_idx..buf_idx + bytes_to_write]);
-
-            current_offset += bytes_to_write;
-            buf_idx += bytes_to_write;
+        let mut written = 0;
+        while written < buf.len() {
+            let pos = offset + written;
+            let start = pos % PAGE_SIZE;
+            let n = (buf.len() - written).min(PAGE_SIZE - start);
+            let Some(frame) = Self::page_for_write(&mut pages, pos / PAGE_SIZE) else {
+                if written == 0 {
+                    return Err(Errno::ENOMEM);
+                }
+                break;
+            };
+            frame.get_bytes_array()[start..start + n].copy_from_slice(&buf[written..written + n]);
+            written += n;
         }
-
-        if end_offset > *size {
-            *size = end_offset; // 自动扩容
-        }
-        buf.len()
+        *size = (*size).max(offset + written);
+        Ok(written)
     }
-
-    fn get_size(&self) -> usize {
-        *self.size.lock()
-    }
-    fn truncate(&self, len: usize) -> bool {
+    fn truncate(&self, len: usize) -> Result<(), Errno> {
         let mut size = self.size.lock();
         let mut pages = self.pages.lock();
         let old_size = *size;
@@ -140,27 +136,22 @@ impl super::VfsInode for TmpfsFileInode {
 
         if len < old_size {
             // 收缩：释放超出部分的物理页
-            let new_end_page = (len + PAGE_SIZE - 1) / PAGE_SIZE;
+            let new_end_page = len.div_ceil(PAGE_SIZE);
+            if len % PAGE_SIZE != 0 {
+                if let Some(page) = pages.get(&(len / PAGE_SIZE)) {
+                    page.get_bytes_array()[len % PAGE_SIZE..].fill(0);
+                }
+            }
             pages.retain(|&page_idx, _| page_idx < new_end_page);
         }
         // 扩张：tmpfs 用惰性分配策略，跳过
-        true
+        Ok(())
     }
-    fn get_shared_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
-        let mut frames = self.pages.lock();
-        // 如果 mmap 映射的页超出了当前文件大小，Linux 允许直接分配空白页给它
-        let frame = frames.entry(page_offset).or_insert_with(|| frame_alloc(Page4K).unwrap());
-        let page_cache = crate::fs::PageCache::from_frame(frame.clone());
-        Some(Arc::new(page_cache))
-    }
-    fn get_file_page(&self, page_offset: usize) -> Option<Arc<crate::fs::PageCache>> {
-        if let Some(frame) = self.pages.lock().get(&page_offset).cloned() {
-            return Some(Arc::new(crate::fs::PageCache::from_frame(frame)));
-        }
-        // A sparse tmpfs hole is logically zero-filled.  Do not insert a
-        // synthetic page into the file just to service an executable read.
-        let frame = frame_alloc(Page4K)?;
-        Some(Arc::new(crate::fs::PageCache::from_frame(frame)))
+}
+
+impl InodeMetadata for TmpfsFileInode {
+    fn get_size(&self) -> usize {
+        *self.size.lock()
     }
     fn ino(&self) -> u64 {
         self.stat.lock().ino
@@ -172,10 +163,6 @@ impl super::VfsInode for TmpfsFileInode {
         stat.blocks = (file_size + 511) / 512;
         stat
     }
-
-    fn get_statx(&self) -> super::Statx {
-        super::stat_to_statx(self.get_stat())
-    }
     fn get_perm(&self) -> PermStat {
         let stat = self.stat.lock();
         PermStat {
@@ -184,14 +171,14 @@ impl super::VfsInode for TmpfsFileInode {
             gid: stat.gid,
         }
     }
-    fn set_perm(&self, perm: PermStat) -> bool {
+    fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         let mut stat = self.stat.lock();
         stat.mode = perm.mode.bits() as u32;
         stat.uid = perm.uid;
         stat.gid = perm.gid;
-        true
+        Ok(())
     }
-    fn set_time(&self, atime: &super::TimeSpec, mtime: &super::TimeSpec) -> isize {
+    fn set_time(&self, atime: &super::TimeSpec, mtime: &super::TimeSpec) -> Result<(), Errno> {
         //println!("VFS: set_time called on TmpfsFileInode, atime=({}, {}), mtime=({}, {})",
         //    atime.tv_sec, atime.tv_nsec, mtime.tv_sec, mtime.tv_nsec);
         let mut stat = self.stat.lock();
@@ -199,25 +186,23 @@ impl super::VfsInode for TmpfsFileInode {
         stat.atime_nsec = atime.tv_nsec as i64;
         stat.mtime_sec = mtime.tv_sec as i64;
         stat.mtime_nsec = mtime.tv_nsec as i64;
-        0
+        Ok(())
     }
-    fn type_name(&self) -> &'static str {
-        "TmpfsFileInode"
+}
+
+impl InodeDirectory for TmpfsFileInode {}
+
+impl InodePages for TmpfsFileInode {
+    fn get_shared_page(&self, page_offset: usize) -> Result<Arc<crate::fs::PageCache>, Errno> {
+        let mut frames = self.pages.lock();
+        // 如果 mmap 映射的页超出了当前文件大小，Linux 允许直接分配空白页给它
+        let frame = Self::page_for_write(&mut frames, page_offset).ok_or(Errno::ENOMEM)?;
+        let page_cache = crate::fs::PageCache::from_frame(frame.clone());
+        Ok(Arc::new(page_cache))
     }
-    fn find(&self, _name: &str) -> Option<Arc<dyn super::VfsInode>> {
-        None
-    }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn super::VfsInode>> {
-        None
-    }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn super::VfsInode>> {
-        None
-    }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> {
-        None
-    }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize {
-        -1
+    fn get_file_page(&self, page_offset: usize) -> Result<Option<Arc<crate::fs::PageCache>>, Errno> {
+        let frame = self.pages.lock().get(&page_offset).cloned();
+        Ok(frame.map(|frame| Arc::new(crate::fs::PageCache::from_frame(frame))))
     }
 }
 
@@ -228,6 +213,15 @@ pub struct TmpfsDirInode {
 }
 
 impl TmpfsDirInode {
+    fn insert_new(&self, name: &str, inode: Arc<dyn VfsInode>) -> Result<Arc<dyn VfsInode>, Errno> {
+        let mut entries = self.entries.lock();
+        if entries.contains_key(name) {
+            return Err(Errno::EEXIST);
+        }
+        entries.insert(name.to_string(), inode.clone());
+        Ok(inode)
+    }
+
     pub fn new(mode: u32) -> Self {
         let full_mode = 0o040000 | (mode & 0o7777); // S_IFDIR
         let mut stat = Stat::default();
@@ -281,26 +275,24 @@ fn tmpfs_dirent_type_from_mode(mode: u32) -> u8 {
     }
 }
 
-impl super::VfsInode for TmpfsDirInode {
-    fn raw_read_at(&self, _offset: usize, _buf: &mut [u8]) -> usize {
-        0
+impl VfsInode for TmpfsDirInode {
+    fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
     }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize {
-        0
+    fn write_at(&self, _offset: usize, _buf: &[u8]) -> Result<usize, Errno> {
+        Err(Errno::EISDIR)
     }
+}
+
+impl InodeMetadata for TmpfsDirInode {
     fn get_size(&self) -> usize {
         0
     }
     fn ino(&self) -> u64 {
         self.stat.lock().ino
     }
-
     fn get_stat(&self) -> super::Stat {
         *self.stat.lock()
-    }
-
-    fn get_statx(&self) -> super::Statx {
-        super::stat_to_statx(self.get_stat())
     }
     fn get_perm(&self) -> PermStat {
         let stat = self.stat.lock();
@@ -310,56 +302,58 @@ impl super::VfsInode for TmpfsDirInode {
             gid: stat.gid,
         }
     }
-    fn set_perm(&self, perm: PermStat) -> bool {
+    fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         let mut stat = self.stat.lock();
         stat.mode = perm.mode.bits() as u32;
         stat.uid = perm.uid;
         stat.gid = perm.gid;
-        true
+        Ok(())
     }
-    fn find(&self, name: &str) -> Option<Arc<dyn super::VfsInode>> {
-        self.entries.lock().get(name).cloned()
-    }
-
-    fn create_file(&self, name: &str, mode: u32) -> Option<Arc<dyn super::VfsInode>> {
-        if mode == 0o120777 {
-            let symlink_inode = Arc::new(TmpfsFsSymbolicLinkInode {
-                target: String::new(),
-                stat: Mutex::new({
-                    let mut s = Stat::default();
-                    s.mode = 0o120777; // 符号链接
-                    s.nlink = 1;
-                    s.blksize = 4096;
-                    s.ino = get_next_ino();
-                    s
-                }),
-            });
-            self.entries
-                .lock()
-                .insert(name.to_string(), symlink_inode.clone());
-            return Some(symlink_inode);
+    fn statfs(&self) -> Statfs {
+        Statfs {
+            f_type: 0x01021994, // Tmpfs 的魔数
+            f_bsize: 4096,
+            f_blocks: 0, // 内存文件系统，块数为 0 即可
+            f_bfree: 0,
+            f_bavail: 0,
+            f_files: 0,
+            f_ffree: 0,
+            f_fsid: [0, 0],
+            f_namelen: 255,
+            f_frsize: 4096,
+            f_flags: 0,
+            f_spare: [0; 4],
         }
+    }
+    fn set_time(&self, _atime: &super::TimeSpec, _mtime: &super::TimeSpec) -> Result<(), Errno> {
+        // println!("VFS: set_time called on TmpfsDirInode, atime=({}, {}), mtime=({}, {})",
+        //     _atime.tv_sec, _atime.tv_nsec, _mtime.tv_sec, _mtime.tv_nsec);
+        let mut stat = self.stat.lock();
+        stat.atime_sec = _atime.tv_sec as i64;
+        stat.atime_nsec = _atime.tv_nsec as i64;
+        stat.mtime_sec = _mtime.tv_sec as i64;
+        stat.mtime_nsec = _mtime.tv_nsec as i64;
+        Ok(())
+    }
+}
+
+impl InodeDirectory for TmpfsDirInode {
+    fn find(&self, name: &str) -> Result<Arc<dyn super::VfsInode>, Errno> {
+        self.entries.lock().get(name).cloned().ok_or(Errno::ENOENT)
+    }
+    fn create_file(&self, name: &str, mode: u32) -> Result<Arc<dyn super::VfsInode>, Errno> {
         let new_file: Arc<dyn super::VfsInode> = Arc::new(TmpfsFileInode::new(mode));
-        self.entries
-            .lock()
-            .insert(name.to_string(), new_file.clone());
-        Some(new_file)
+        self.insert_new(name, new_file)
     }
-
-    fn create_dir(&self, name: &str, mode: u32) -> Option<Arc<dyn super::VfsInode>> {
+    fn create_dir(&self, name: &str, mode: u32) -> Result<Arc<dyn super::VfsInode>, Errno> {
         let new_dir: Arc<dyn super::VfsInode> = Arc::new(TmpfsDirInode::new(mode));
-        self.entries
-            .lock()
-            .insert(name.to_string(), new_dir.clone());
-        Some(new_dir)
+        self.insert_new(name, new_dir)
     }
-
-    fn delete_dir_entry(&self, name: &str) -> Option<u32> {
+    fn delete_dir_entry(&self, name: &str) -> Result<u64, Errno> {
         let mut entries = self.entries.lock();
-        entries.remove(name).map(|inode| inode.ino() as u32)
+        entries.remove(name).map(|inode| inode.ino()).ok_or(Errno::ENOENT)
     }
-
-    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> isize {
+    fn getdents(&self, offset: &mut usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let entries = self.entries.lock();
         let mut buf_offset = 0usize;
         let mut next_offset = *offset;
@@ -392,28 +386,12 @@ impl super::VfsInode for TmpfsDirInode {
         *offset = next_offset;
 
         if buf_offset == 0 && next_offset < entries.len() {
-            Errno::EINVAL.as_isize()
+            Err(Errno::EINVAL)
         } else {
-            buf_offset as isize
+            Ok(buf_offset)
         }
     }
-    fn statfs(&self) -> Statfs {
-        Statfs {
-            f_type: 0x01021994, // Tmpfs 的魔数
-            f_bsize: 4096,
-            f_blocks: 0, // 内存文件系统，块数为 0 即可
-            f_bfree: 0,
-            f_bavail: 0,
-            f_files: 0,
-            f_ffree: 0,
-            f_fsid: [0, 0],
-            f_namelen: 255,
-            f_frsize: 4096,
-            f_flags: 0,
-            f_spare: [0; 4],
-        }
-    }
-    fn create_symlink(&self, name: &str, target: &str) -> Option<Arc<dyn VfsInode>> {
+    fn create_symlink(&self, name: &str, target: &str) -> Result<Arc<dyn VfsInode>, Errno> {
         let symlink_inode = Arc::new(TmpfsFsSymbolicLinkInode {
             target: target.to_string(),
             stat: Mutex::new({
@@ -425,25 +403,14 @@ impl super::VfsInode for TmpfsDirInode {
                 s
             }),
         });
-        self.entries
-            .lock()
-            .insert(name.to_string(), symlink_inode.clone());
-        Some(symlink_inode)
+        self.insert_new(name, symlink_inode)
     }
-    fn set_time(&self, _atime: &super::TimeSpec, _mtime: &super::TimeSpec) -> isize {
-        // println!("VFS: set_time called on TmpfsDirInode, atime=({}, {}), mtime=({}, {})",
-        //     _atime.tv_sec, _atime.tv_nsec, _mtime.tv_sec, _mtime.tv_nsec);
-        let mut stat = self.stat.lock();
-        stat.atime_sec = _atime.tv_sec as i64;
-        stat.atime_nsec = _atime.tv_nsec as i64;
-        stat.mtime_sec = _mtime.tv_sec as i64;
-        stat.mtime_nsec = _mtime.tv_nsec as i64;
-        0
-    }
-    fn type_name(&self) -> &'static str {
-        "TmpfsDirInode"
+    fn directory_is_empty(&self) -> Result<bool, Errno> {
+        Ok(self.entries.lock().is_empty())
     }
 }
+
+impl InodePages for TmpfsDirInode {}
 
 /// 通过 getdents 枚举目录项，将源目录下所有条目的 inode 映射到目标 lib/lib64
 fn populate_lib_from_dentries(src: &Arc<Dentry>, lib: &Arc<Dentry>, lib64: &Arc<Dentry>) {
@@ -451,11 +418,11 @@ fn populate_lib_from_dentries(src: &Arc<Dentry>, lib: &Arc<Dentry>, lib64: &Arc<
     let mut offset: usize = 0;
     // 循环调用getdents枚举目录项
     loop {
-        let n = src.inode.getdents(&mut offset, &mut buf);
-        if n <= 0 {
+        let Ok(n) = src.inode.getdents(&mut offset, &mut buf) else { break };
+        if n == 0 {
             break;
         }
-        let data = &buf[..n as usize];
+        let data = &buf[..n];
         let mut pos = 0;
         while pos + 19 <= data.len() {
             // 结构体解析
@@ -923,18 +890,18 @@ pub struct TmpfsFsSymbolicLinkInode {
     stat: Mutex<Stat>,
 }
 impl VfsInode for TmpfsFsSymbolicLinkInode {
-    fn raw_read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         let target_bytes = self.target.as_bytes();
         if offset >= target_bytes.len() {
-            return 0;
+            return Ok(0);
         }
         let copy_len = core::cmp::min(buf.len(), target_bytes.len() - offset);
         buf[..copy_len].copy_from_slice(&target_bytes[offset..offset + copy_len]);
-        copy_len
+        Ok(copy_len)
     }
-    fn raw_write_at(&self, _offset: usize, _buf: &[u8]) -> usize {
-        0
-    }
+}
+
+impl InodeMetadata for TmpfsFsSymbolicLinkInode {
     fn get_size(&self) -> usize {
         self.target.len()
     }
@@ -942,9 +909,6 @@ impl VfsInode for TmpfsFsSymbolicLinkInode {
         let mut stat = *self.stat.lock();
         stat.size = self.target.len() as i64;
         stat
-    }
-    fn get_statx(&self) -> super::Statx {
-        super::stat_to_statx(self.get_stat())
     }
     fn get_perm(&self) -> PermStat {
         let stat = self.stat.lock();
@@ -954,14 +918,14 @@ impl VfsInode for TmpfsFsSymbolicLinkInode {
             gid: stat.gid,
         }
     }
-    fn set_perm(&self, perm: PermStat) -> bool {
+    fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         let mut stat = self.stat.lock();
         stat.mode = perm.mode.bits() as u32;
         stat.uid = perm.uid;
         stat.gid = perm.gid;
-        true
+        Ok(())
     }
-    fn set_time(&self, atime: &super::TimeSpec, mtime: &super::TimeSpec) -> isize {
+    fn set_time(&self, atime: &super::TimeSpec, mtime: &super::TimeSpec) -> Result<(), Errno> {
         println!(
             "VFS: set_time called on TmpfsFsSymbolicLinkInode, atime=({}, {}), mtime=({}, {})",
             atime.tv_sec, atime.tv_nsec, mtime.tv_sec, mtime.tv_nsec
@@ -971,30 +935,16 @@ impl VfsInode for TmpfsFsSymbolicLinkInode {
         stat.atime_nsec = atime.tv_nsec as i64;
         stat.mtime_sec = mtime.tv_sec as i64;
         stat.mtime_nsec = mtime.tv_nsec as i64;
-        0
-    }
-    fn type_name(&self) -> &'static str {
-        "TmpfsFsSymbolicLinkInode"
-    }
-    fn find(&self, _name: &str) -> Option<Arc<dyn super::VfsInode>> {
-        None
-    }
-    fn create_file(&self, _name: &str, _mode: u32) -> Option<Arc<dyn super::VfsInode>> {
-        None
-    }
-    fn create_dir(&self, _name: &str, _mode: u32) -> Option<Arc<dyn super::VfsInode>> {
-        None
-    }
-    fn delete_dir_entry(&self, _name: &str) -> Option<u32> {
-        None
-    }
-    fn getdents(&self, _offset: &mut usize, _buf: &mut [u8]) -> isize {
-        -1
+        Ok(())
     }
     fn ino(&self) -> u64 {
         self.stat.lock().ino
     }
 }
+
+impl InodeDirectory for TmpfsFsSymbolicLinkInode {}
+
+impl InodePages for TmpfsFsSymbolicLinkInode {}
 impl TmpfsFsSymbolicLinkInode {
     fn new(target: String) -> Self {
         let mut stat = Stat::default();

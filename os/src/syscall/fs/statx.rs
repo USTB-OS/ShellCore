@@ -130,8 +130,6 @@ pub fn sys_statx(dirfd: isize, path: *const u8, flags: u32, mask: u32, st: *mut 
             0
         }
         // find_tree 错误码：0=ELOOP(符号链接循环), 1=ENOTDIR(中间分量非目录), 2=ENOENT(不存在)
-        Err(0) => ELOOP.as_isize(),
-        Err(1) => ENOTDIR.as_isize(),
-        Err(_) => ENOENT.as_isize(),
+        Err(err) => err.as_isize(),
     }
 }

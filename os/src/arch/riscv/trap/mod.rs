@@ -13,12 +13,12 @@
 //! to [`syscall()`].
 mod context;
 use crate::arch::config::{TRAMPOLINE, TRAP_CONTEXT_BASE};
-use crate::mm::{FaultAccess, FaultResult};
+use crate::mm::FaultAccess;
 use crate::net::net_poll;
 use crate::syscall::syscall;
 use crate::task::{
     current_add_signal, current_task, current_tid, current_trap_cx, current_user_token,
-    exit_current_and_run_next, handle_signals, suspend_current_and_run_next, KernelStack,
+    exit_current_and_run_next, suspend_current_and_run_next, KernelStack,
     SignalFlags,
 };
 use crate::{get_hart_id, get_time_ms, KERNEL_STACK_SIZE, PAGE_SIZE};
@@ -152,101 +152,13 @@ pub fn trap_handler() -> ! {
         Trap::Exception(Exception::StorePageFault)
         | Trap::Exception(Exception::LoadPageFault)
         | Trap::Exception(Exception::InstructionPageFault) => {
-            // 将 pagefault 处理放在独立块中，保证锁和 Arc 自动释放
-            //
-            // 龙芯的旧实现在每个分支处理成功后，drop 遗漏了 mm 的 Arc，
-            // 却直接调用 trap_return，导致出现内存泄露
-            //
-            // riscv 旧实现无此问题，但统一修改一下，避免未来遗忘
-            'fault: {
-                let Some(task) = current_task() else {
-                    break 'fault;
-                };
-                let Some(mm) = task.mm() else {
-                    current_add_signal(SignalFlags::SIGSEGV);
-                    break 'fault;
-                };
-                let access = match scause.cause() {
-                    Trap::Exception(Exception::InstructionPageFault) => FaultAccess::Execute,
-                    Trap::Exception(Exception::LoadPageFault) => FaultAccess::Read,
-                    Trap::Exception(Exception::StorePageFault) => FaultAccess::Write,
-                    _ => unreachable!(),
-                };
-                match mm.resolve_user_fault(stval, access) {
-                    FaultResult::Resolved => break 'fault,
-                    FaultResult::BusError => {
-                        error!(
-                            "[kernel] mapping fault pid={} pc={:#x} badaddr={:#x}",
-                            task.getpid(), sepc, stval
-                        );
-                        current_add_signal(SignalFlags::SIGBUS);
-                        break 'fault;
-                    }
-                    FaultResult::Unhandled => {}
-                }
-
-                // 普通缺页未解决时，再检查 userfaultfd 注册范围。
-                let sp = current_trap_cx().x[2];
-                let files = task.files();
-                let files_guard = files.exclusive_access();
-                let fd_table = &files_guard.fds;
-                let mut uffd_handled = false;
-
-                for fd_entry in fd_table.iter() {
-                    if let Some(file) = &fd_entry.file {
-                        if let Some(uffd) =
-                            file.as_any().downcast_ref::<crate::fs::UserPageFaultInfo>()
-                        {
-                            println!("Checking UFFD registered ranges for PID {}...", task.getpid());
-                            let in_range = uffd.registered_ranges.lock()
-                                .iter().map(|&(start, len)| {
-                                    println!("  Comparing fault address 0x{:x} with registered range 0x{:x} - 0x{:x}", stval, start, start + len);
-                                    stval >= start && stval < start + len
-                                }).any(|x| x);
-                            if in_range {
-                                println!("Page fault address 0x{:x} is within a registered UFFD range, handling with UFFD", stval);
-                                *uffd.faulting_address.lock() = stval;
-                                *uffd.faulting_task.lock() = Some(task.clone());
-                                // read 和 poll 共享同一队列，所有等待者醒来后复查。
-                                crate::process::scheduler::wait::wake_up_all(&uffd.read_waiters);
-                                uffd_handled = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if uffd_handled {
-                    // 释放所有锁，挂起当前缺页线程，等待 UFFDIO_COPY 唤醒
-                    drop(files_guard);
-                    drop(mm);
-                    drop(files);
-                    drop(task);
-                    suspend_current_and_run_next();
-                } else {
-                    let exe_path = task.exe_path();
-                    println!(
-                        "[user-fault] pid={} tid={} exe={} cause={:?} pc={:#x} badaddr={:#x} sp={:#x}",
-                        task.getpid(),
-                        task.gettid(),
-                        exe_path,
-                        scause.cause(),
-                        current_trap_cx().get_rt(),
-                        stval,
-                        sp,
-                    );
-                    error!(
-                        "[kernel] user_fault: pid={}, cause={:?}, pc={:#x}, badaddr={:#x}, sp={:#x}",
-                        task.getpid(),
-                        scause.cause(),
-                        current_trap_cx().get_rt(),
-                        stval,
-                        sp
-                    );
-                    drop(files_guard);
-                    current_add_signal(SignalFlags::SIGSEGV);
-                }
-            }
+            let access = match scause.cause() {
+                Trap::Exception(Exception::InstructionPageFault) => FaultAccess::Execute,
+                Trap::Exception(Exception::LoadPageFault) => FaultAccess::Read,
+                Trap::Exception(Exception::StorePageFault) => FaultAccess::Write,
+                _ => unreachable!(),
+            };
+            crate::process::user_trap::page_fault(stval, access, sepc);
         }
         _ => {
             let task = crate::task::current_task().unwrap();
@@ -310,13 +222,7 @@ pub fn trap_cx_va_by_kernel_stack(kernel_stack: &KernelStack) -> usize {
 #[no_mangle]
 /// return to user space
 pub fn trap_return() -> ! {
-    handle_signals();
-    let term_signal = current_task()
-        .unwrap()
-        .termination_signal();
-    if let Some(signal) = term_signal {
-        exit_current_and_run_next(-signal);
-    }
+    crate::process::user_trap::prepare_return();
     set_user_trap_entry();
     let trap_cx_ptr = current_trap_cx_user_va();
     let user_satp = current_user_token();

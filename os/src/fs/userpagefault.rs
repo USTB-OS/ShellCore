@@ -56,15 +56,17 @@ fn fill_uffd_msg_pagefault(buf: UserBuffer, fault_addr: usize) -> usize {
     len
 }
 
+struct PendingFault {
+    task: Arc<TaskStruct>,
+    address: usize,
+}
+
 pub struct UserPageFaultInfo {
-    //发生缺页的线程
-    pub faulting_task: Mutex<Option<Arc<TaskStruct>>>,
-    // 缺页地址
-    pub faulting_address: Mutex<usize>,
+    pending: Mutex<Option<PendingFault>>,
     // 等待缺页事件的线程们（阻塞在 read(uffd) 上的 handler）
-    pub(crate) read_waiters: PollQueue,
+    read_waiters: PollQueue,
     // 已注册的内存区域
-    pub registered_ranges: Mutex<Vec<(usize, usize)>>, // (start, len)
+    registered_ranges: Mutex<Vec<(usize, usize)>>, // (start, len)
 }
 impl File for UserPageFaultInfo {
     /// the file readable?
@@ -80,23 +82,21 @@ impl File for UserPageFaultInfo {
         if buf.len() < UFFD_MSG_SIZE {
             return Err(Errno::EINVAL);
         }
-        while self.faulting_task.lock().is_none() {
+        while self.pending.lock().is_none() {
             if nonblock {
                 return Err(Errno::EAGAIN);
             }
             if crate::process::check_pending_signal() {
                 return Err(Errno::EINTR);
             }
-            if block_current_and_run_next_if(&self.read_waiters, || {
-                self.faulting_task.lock().is_none()
-            }) {
+            if block_current_and_run_next_if(&self.read_waiters, || self.pending.lock().is_none()) {
                 self.read_waiters
                     .exclusive_access()
                     .remove_by_tid(crate::task::current_task().unwrap().gettid());
             }
         }
         // 缺页已发生：读取 faulting_address，构造 uffd_msg 写入用户缓冲区
-        let fault_addr = *self.faulting_address.lock();
+        let fault_addr = self.pending.lock().as_ref().ok_or(Errno::EAGAIN)?.address;
         Ok(fill_uffd_msg_pagefault(buf, fault_addr))
     }
     fn write(&self, _buf: UserBuffer, _flags: OpenFlags) -> Result<usize, Errno> {
@@ -129,7 +129,7 @@ impl File for UserPageFaultInfo {
     }
     //顶层read直接处理非阻塞读取
     fn poll(&self, interests: PollEvents) -> PollEvents {
-        interests.ready(self.faulting_task.lock().is_some(), false)
+        interests.ready(self.pending.lock().is_some(), false)
     }
 
     fn poll_wait_queues(&self, interests: PollEvents) -> Vec<PollQueue> {
@@ -172,8 +172,8 @@ impl File for UserPageFaultInfo {
                 // Clone the task first, then clone its MM under only the short
                 // task-inner critical section.
                 let faulting_task = {
-                    let guard = self.faulting_task.lock();
-                    guard.clone()
+                    let guard = self.pending.lock();
+                    guard.as_ref().map(|fault| fault.task.clone())
                 };
                 let faulting_mm = faulting_task
                     .and_then(|task| task.mm())
@@ -203,10 +203,10 @@ impl File for UserPageFaultInfo {
 
                 // 4. 唤醒缺页线程
                 if mode & 1 == 0 {
-                    let mut guard = self.faulting_task.lock();
+                    let mut guard = self.pending.lock();
                     if let Some(task) = guard.take() {
                         drop(guard);
-                        wake_up_task(task);
+                        wake_up_task(task.task);
                     }
                 }
                 Ok(len as usize)
@@ -220,10 +220,26 @@ const _UFFDIO_REGISTER_BIT: u8 = 0;
 const _UFFDIO_COPY_BIT: u8 = 3;
 
 impl UserPageFaultInfo {
+    pub(crate) fn covers(&self, address: usize) -> bool {
+        self.registered_ranges
+            .lock()
+            .iter()
+            .any(|&(start, len)| address >= start && address - start < len)
+    }
+
+    pub(crate) fn notify(&self, task: Arc<TaskStruct>, address: usize) {
+        // 保留尚未处理的事件，其他线程重试缺页时再交付。
+        let mut pending = self.pending.lock();
+        if pending.is_none() {
+            *pending = Some(PendingFault { task, address });
+            drop(pending);
+            crate::process::wake_up_all(&self.read_waiters);
+        }
+    }
+
     pub fn new() -> Self {
         Self {
-            faulting_task: Mutex::new(None),
-            faulting_address: Mutex::new(0),
+            pending: Mutex::new(None),
             read_waiters: Arc::new(crate::sync::MPSafeCell::new(WaitQueue::new())),
             registered_ranges: Mutex::new(Vec::new()),
         }

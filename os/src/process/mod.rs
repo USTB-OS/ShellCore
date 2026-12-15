@@ -9,6 +9,7 @@ pub mod scheduler;
 pub mod signal;
 pub mod task;
 pub mod timer;
+pub(crate) mod user_trap;
 
 pub use id::{kstack_alloc, pid_alloc, KernelStack, PidHandle};
 pub use scheduler::*;

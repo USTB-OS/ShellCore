@@ -2,15 +2,17 @@
 // 参考https://godones.github.io/rCoreloongArch/app.html
 use crate::process::scheduler::processor::current_user_asid;
 mod context;
+mod ale;
+use ale::handle_ale;
 
 use crate::{KERNEL_STACK_SIZE, PAGE_SIZE, get_hart_id};
-use crate::mm::{read_user, write_user, MemorySet, FaultAccess, FaultResult};
+use crate::mm::{read_user, write_user, MemorySet, FaultAccess};
 use crate::syscall::syscall;
 use crate::task::{
     KernelStack, SignalFlags,
     current_add_signal, current_task, current_tid, current_trap_cx,
     current_user_mm, current_user_token, exit_current_and_run_next,
-    suspend_current_and_run_next, handle_signals
+    suspend_current_and_run_next,
 };
 use alloc::sync::Arc;
 use core::arch::{asm, global_asm};
@@ -305,192 +307,6 @@ fn debug_dump_brk_snapshot(tag: &str, cx: &TrapContext, mm: &MemorySet) {
     debug_dump_user_stack_window(tag, mm, cx.r[3], 24);
 }
 
-/// 从 era 获取异常的指令
-fn read_faulting_instruction(era: usize, user_mm: &Option<Arc<MemorySet>>) -> Result<u32, &'static str> {
-    match user_mm {
-        Some(mm) => read_user(mm, era as *const u32).map_err(|_| "invalid instruction address"),
-        None => Ok(unsafe { (era as *const u32).read_volatile() }),
-    }
-}
-
-fn read_ale<T: zerocopy::FromBytes>(vaddr: usize, user_mm: &Option<Arc<MemorySet>>) -> Result<T, &'static str> {
-    match user_mm {
-        Some(mm) => read_user(mm, vaddr as *const T).map_err(|_| "invalid load address"),
-        None => Ok(unsafe { (vaddr as *const T).read_unaligned() }),
-    }
-}
-
-fn write_ale<T: zerocopy::IntoBytes + zerocopy::Immutable>(vaddr: usize, value: T, user_mm: &Option<Arc<MemorySet>>) -> Result<(), &'static str> {
-    match user_mm {
-        Some(mm) => write_user(mm, vaddr as *mut T, value).map_err(|_| "invalid store address"),
-        None => Ok(unsafe { (vaddr as *mut T).write_unaligned(value) }),
-    }
-}
-
-/// 处理 ALE 未对齐访存异常
-/// 参考了往期比赛的一个队伍：https://gitlab.eduxiji.net/educg-group-26011-2376549/T202410699992496-312
-/// 具体操作码参考 LoongArch64 架构手册，借由 CodeX 批量实现，具体指令操作在内核态经过了逐项单独测试验证
-/// 用户态行为还待进一步验证，但目前没有问题
-fn handle_ale(cx: &mut TrapContext, badv: usize, is_user: bool) -> Result<(), &'static str> {
-    let era = cx.get_rt();
-    let user_mm = is_user.then(current_user_mm);
-    let bad_ins = read_faulting_instruction(era, &user_mm)?;
-    let rd = (bad_ins & 0x1F) as usize;
-    let opcode_8 = bad_ins >> 24;
-    let opcode_10 = bad_ins >> 22;
-
-    match opcode_8 {
-        // ldptr/stptr 使用 si14 << 2 的有符号字节偏移。
-        0x24 | 0x25 | 0x26 | 0x27 => {
-            let rj = ((bad_ins >> 5) & 0x1F) as usize;
-            let si14 = (bad_ins >> 10) & 0x3FFF;
-            let si14_ext = ((si14 & 0x3FFF) as i64) << 50 >> 50;
-            let vaddr = (cx.r[rj] as i64).wrapping_add(si14_ext << 2) as usize;
-            if vaddr != badv {
-                return Err("ldptr/stptr badv mismatch");
-            }
-            match opcode_8 {
-                0x24 => {
-                    if rd != 0 {
-                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as i32 as i64 as usize;
-                    }
-                }
-                0x25 => {
-                    let value = if rd != 0 { cx.r[rd] as u32 } else { 0 };
-                    write_ale(vaddr, value, &user_mm)?;
-                }
-                0x26 => {
-                    if rd != 0 {
-                        cx.r[rd] = read_ale::<u64>(vaddr, &user_mm)? as usize;
-                    }
-                }
-                0x27 => {
-                    let value = if rd != 0 { cx.r[rd] as u64 } else { 0 };
-                    write_ale(vaddr, value, &user_mm)?;
-                }
-                _ => unreachable!(),
-            }
-            cx.set_rt(era + 4);
-            return Ok(());
-        }
-        _ => {}
-    }
-
-    match opcode_10 {
-        // si12 类型: ld.h/w/d, st.h/w/d, ld.hu/wu
-        0x0A1 | 0x0A2 | 0x0A3 | 0x0A5 | 0x0A6 | 0x0A7 | 0x0A9 | 0x0AA => {
-            let rj = ((bad_ins >> 5) & 0x1F) as usize;
-            let si12 = (bad_ins >> 10) & 0xFFF;
-            let si12_ext = ((si12 & 0xFFF) as i64) << 52 >> 52;
-            let vaddr = (cx.r[rj] as i64).wrapping_add(si12_ext) as usize;
-            if vaddr != badv {
-                return Err("si12 badv mismatch");
-            }
-            match opcode_10 {
-                0x0A1 => {
-                    if rd != 0 {
-                        cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)? as i16 as i64 as usize;
-                    }
-                }
-                0x0A2 => {
-                    if rd != 0 {
-                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as i32 as i64 as usize;
-                    }
-                }
-                0x0A3 => {
-                    if rd != 0 {
-                        cx.r[rd] = read_ale::<u64>(vaddr, &user_mm)? as usize;
-                    }
-                }
-                0x0A5 => {
-                    let value = if rd != 0 { cx.r[rd] as u16 } else { 0 };
-                    write_ale(vaddr, value, &user_mm)?;
-                }
-                0x0A6 => {
-                    let value = if rd != 0 { cx.r[rd] as u32 } else { 0 };
-                    write_ale(vaddr, value, &user_mm)?;
-                }
-                0x0A7 => {
-                    let value = if rd != 0 { cx.r[rd] as u64 } else { 0 };
-                    write_ale(vaddr, value, &user_mm)?;
-                }
-                0x0A9 => {
-                    if rd != 0 {
-                        cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)? as usize;
-                    }
-                }
-                0x0AA => {
-                    if rd != 0 {
-                        cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as usize;
-                    }
-                }
-                _ => unreachable!(),
-            }
-        }
-        0x0A0 | 0x0A4 | 0x0A8 => return Err("ALE on byte access"),
-        _ => {
-            let opcode_16 = bad_ins >> 16;
-            match opcode_16 {
-                0x3804 | 0x3808 | 0x380C | 0x3814 | 0x3818 | 0x381C | 0x3824 | 0x3828 => {
-                    let rj = ((bad_ins >> 5) & 0x1F) as usize;
-                    let rk = ((bad_ins >> 10) & 0x1F) as usize;
-                    let vaddr = cx.r[rj].wrapping_add(cx.r[rk]);
-                    if vaddr != badv {
-                        return Err("rk badv mismatch");
-                    }
-                    match opcode_16 {
-                        0x3804 => {
-                            if rd != 0 {
-                                cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)?
-                                    as i16 as i64 as usize;
-                            }
-                        }
-                        0x3808 => {
-                            if rd != 0 {
-                                cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)?
-                                    as i32 as i64 as usize;
-                            }
-                        }
-                        0x380C => {
-                            if rd != 0 {
-                                cx.r[rd] = read_ale::<u64>(vaddr, &user_mm)? as usize;
-                            }
-                        }
-                        0x3814 => {
-                            let value = if rd != 0 { cx.r[rd] as u16 } else { 0 };
-                            write_ale(vaddr, value, &user_mm)?;
-                        }
-                        0x3818 => {
-                            let value = if rd != 0 { cx.r[rd] as u32 } else { 0 };
-                            write_ale(vaddr, value, &user_mm)?;
-                        }
-                        0x381C => {
-                            let value = if rd != 0 { cx.r[rd] as u64 } else { 0 };
-                            write_ale(vaddr, value, &user_mm)?;
-                        }
-                        0x3824 => {
-                            if rd != 0 {
-                                cx.r[rd] = read_ale::<u16>(vaddr, &user_mm)? as usize;
-                            }
-                        }
-                        0x3828 => {
-                            if rd != 0 {
-                                cx.r[rd] = read_ale::<u32>(vaddr, &user_mm)? as usize;
-                            }
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-                0x3800 | 0x3810 | 0x3820 => return Err("ALE on byte access (rk)"),
-                _ => return Err("unsupported ALE instruction"),
-            }
-        }
-    }
-
-    cx.set_rt(era + 4);
-    Ok(())
-}
-
 /// trap handler
 /// 从riscv的trap handler改写
 /// 参考https://www.loongson.cn/uploads/images/2023041918133323805.%E9%BE%99%E8%8A%AF%E6%9E%B6%E6%9E%84%E5%8F%82%E8%80%83%E6%89%8B%E5%86%8C%E5%8D%B7%E4%B8%80_r1p03.pdf
@@ -610,63 +426,20 @@ pub fn trap_handler() -> ! {
                 badv,
                 badi
             );
-            // 将 pagefault 处理放在独立块中，保证锁和 Arc 自动释放
-            //
-            // 旧实现在每个分支处理成功后，drop 遗漏了 mm 的 Arc，
-            // 却直接调用 trap_return，导致出现内存泄露
-            'fault: {
-                let Some(task) = current_task() else {
-                    break 'fault;
-                };
-                let Some(mm) = task.mm() else {
-                    error!("[kernel] user fault without mm: pid={}, tid={}", task.getpid(), task.gettid());
-                    exit_current_and_run_next(-11);
-                    panic!("unreachable: exited task without mm");
-                };
-                let access = match ecode {
-                    1 | 5 => Some(FaultAccess::Read),
-                    2 => Some(FaultAccess::Write),
-                    3 | 6 => Some(FaultAccess::Execute),
-                    4 => Some(FaultAccess::Modified),
-                    _ => None,
-                };
-                if let Some(access) = access {
-                    if mm.resolve_user_fault(badv, access) == FaultResult::Resolved {
-                        break 'fault;
-                    }
-                }
-                trace!("[kernel] unhandled exception pid={} tid={} ecode={} era={:#x} badv={:#x}",
-                    task.getpid(), task.gettid(), ecode, era, badv);
+            let access = match ecode {
+                1 | 5 => Some(FaultAccess::Read),
+                2 => Some(FaultAccess::Write),
+                3 | 6 => Some(FaultAccess::Execute),
+                4 => Some(FaultAccess::Modified),
+                _ => None,
+            };
+            if let Some(access) = access {
+                crate::process::user_trap::page_fault(badv, access, era);
+            } else {
                 current_add_signal(SignalFlags::SIGSEGV);
             }
         }
     }
-    /*println!(
-        "[trap_handler] before handle_signals: cause={:?}, estat=0x{:x}, era=0x{:x}, badv=0x{:x}, badi=0x{:x}",
-        cause, estat, era, badv, badi
-    );
-    handle_signals();
-    println!(
-        "[trap_handler] after handle_signals: cause={:?}, estat=0x{:x}, era=0x{:x}, badv=0x{:x}, badi=0x{:x}",
-        cause, estat, era, badv, badi
-    );*/
-    /* 
-    // check error signals (if error then exit)
-    if let Some((errno, msg)) = check_signals_error_of_current() {
-        trace!("[kernel] trap_handler: .. check signals {}", msg);
-        exit_current_and_run_next(errno);
-    }
-    */
-    /*println!(
-        "[trap_return] estat=0x{:x}, era_csr=0x{:x}, badv=0x{:x}, badi=0x{:x}, next_era=0x{:x}, ra=0x{:x}, sp=0x{:x}",
-        estat,
-        era,
-        badv,
-        badi,
-        current_trap_cx().get_rt(),
-        current_trap_cx().r[1],
-        current_trap_cx().r[3],
-    );*/
     trap_return();
 }
 
@@ -676,13 +449,7 @@ pub fn trap_handler() -> ! {
 /// 参考riscv的实现，修改内存相关
 pub fn trap_return() -> ! {
     trace!("[kernel] trap_return: returning to user space");
-    handle_signals();
-    let term_signal = current_task()
-        .unwrap()
-        .termination_signal();
-    if let Some(signal) = term_signal {
-        exit_current_and_run_next(-signal);
-    }
+    crate::process::user_trap::prepare_return();
 
     // 直接用物理地址
     let trap_cx_ptr = current_trap_cx() as *mut TrapContext;

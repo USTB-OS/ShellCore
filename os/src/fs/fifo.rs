@@ -1,6 +1,5 @@
 use crate::syscall::errno::Errno;
 use super::{create_file_in_dentry, Dentry, File, OSInode, Pipe, Stat};
-use crate::auth::PermStat;
 use crate::mm::UserBuffer;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -28,7 +27,6 @@ impl File for NamedPipeDuplex {
 	fn read(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> { self.read_end.read(buf, nonblock) }
 	fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> { self.write_end.write(buf, nonblock) }
 
-	fn get_perm(&self) -> PermStat { self.read_end.get_perm() }
 	fn get_stat(&self) -> Stat { self.read_end.get_stat() }
 	fn getdents(&self, _buf: &mut [u8]) -> isize { crate::syscall::errno::Errno::EINVAL.as_isize() }
 	fn ready_to_read(&self) -> bool { self.read_end.ready_to_read() }

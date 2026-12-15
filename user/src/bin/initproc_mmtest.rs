@@ -9,6 +9,7 @@ use user_lib::{
     SYSCALL_MUNMAP, SYSCALL_PIPE,
 };
 
+const SYS_MPROTECT: usize = 226;
 const CHILDREN: usize = 16;
 const STACK_WORDS: usize = 256;
 const PAGE_SIZE: usize = 4096;
@@ -110,7 +111,6 @@ fn user_access_regression() -> i32 {
 
 fn mapping_query_regression() -> i32 {
     const SYS_BRK: usize = 214;
-    const SYS_MPROTECT: usize = 226;
     const SYS_MINCORE: usize = 232;
     const ENOMEM: isize = -12;
     const EFAULT: isize = -14;
@@ -363,6 +363,56 @@ fn shared_page_regression(fd: usize) -> bool {
     zero && n == 1 && byte == 0x5a && unmapped == 0
 }
 
+fn readonly_mapping_regression(fd: usize) -> bool {
+    const MAP_SHARED: usize = 1;
+    const MAP_PRIVATE: usize = 2;
+    let shared = syscall6(SYSCALL_MMAP, [0, PAGE_SIZE, 1, MAP_SHARED, fd, 0]);
+    let private = syscall6(
+        SYSCALL_MMAP,
+        [0, PAGE_SIZE, PROT_READ_WRITE, MAP_PRIVATE, fd, 0],
+    );
+    close(fd);
+    if shared < 0 || private < 0 {
+        return false;
+    }
+    // Both first faults happen after close. Private writes must stay private.
+    let original = unsafe { (private as *const u8).read_volatile() };
+    unsafe { (private as *mut u8).write_volatile(0x42) };
+    let byte = unsafe { (shared as *const u8).read_volatile() };
+    let denied = syscall(SYS_MPROTECT, [shared as usize, PAGE_SIZE, PROT_READ_WRITE]);
+    let a = syscall(SYSCALL_MUNMAP, [shared as usize, PAGE_SIZE, 0]);
+    let b = syscall(SYSCALL_MUNMAP, [private as usize, PAGE_SIZE, 0]);
+    original == b'i' && byte == original && denied == -13 && a == 0 && b == 0
+}
+
+fn shm_mapping_regression() -> bool {
+    const SYS_SHMGET: usize = 194;
+    const SYS_SHMDT: usize = 195;
+    const SYS_SHMAT: usize = 196;
+    const SYS_SHMCTL: usize = 197;
+    const SHM_RDONLY: usize = 0o10000;
+    let id = syscall(SYS_SHMGET, [0, PAGE_SIZE, 0o1600]);
+    if id < 0 {
+        return false;
+    }
+    let rw = syscall(SYS_SHMAT, [id as usize, 0, 0]);
+    let ro = syscall(SYS_SHMAT, [id as usize, 0, SHM_RDONLY]);
+    let mut ok = rw > 0 && ro > 0;
+    if ok {
+        unsafe { (rw as *mut u8).write_volatile(0x42) };
+        let byte = unsafe { (ro as *const u8).read_volatile() };
+        let denied = syscall(SYS_MPROTECT, [ro as usize, PAGE_SIZE, PROT_READ_WRITE]);
+        ok = byte == 0x42 && denied == -13;
+    }
+    for addr in [rw, ro] {
+        if addr > 0 {
+            ok &= syscall(SYS_SHMDT, [addr as usize, 0, 0]) == 0;
+        }
+    }
+    let removed = syscall(SYS_SHMCTL, [id as usize, 0, 0]);
+    ok && removed == 0
+}
+
 fn inode_io_regression() -> i32 {
     const AT_FDCWD: usize = (-100isize) as usize;
     let open =
@@ -434,6 +484,15 @@ fn inode_io_regression() -> i32 {
         return 1;
     }
     close(fd);
+    let ro = open(path, 0);
+    if ro < 0 || !readonly_mapping_regression(ro as usize) {
+        println!("INODE_IO_REGRESSION readonly mapping");
+        return 1;
+    }
+    if !shm_mapping_regression() {
+        println!("INODE_IO_REGRESSION shm mapping");
+        return 1;
+    }
     let removed = syscall(35, [AT_FDCWD, path.as_ptr() as usize, 0]);
     if [huge, size, written, received, removed] != [-27, 0, 7, 7, 0] || &buf[..7] != invalid {
         println!(
@@ -484,6 +543,7 @@ fn file_io_regression() -> i32 {
     let [rx, tx] = fds.map(|fd| fd as usize);
     let mut dst = [0u8; 2];
     let src = b"x".as_ptr() as usize;
+    let pipe_map = syscall6(SYSCALL_MMAP, [0, PAGE_SIZE, 1, 2, rx, 0]);
     let empty = read(rx, &mut dst);
     let positioned_write = syscall6(SYS_PWRITE, [tx, src, 1, 0, 0, 0]);
     let sent = syscall(SYS_WRITE, [tx, src, 1]);
@@ -493,6 +553,7 @@ fn file_io_regression() -> i32 {
     let eof = read(rx, &mut dst);
     close(rx);
     let results = [
+        pipe_map,
         empty,
         positioned_write,
         sent,
@@ -500,7 +561,7 @@ fn file_io_regression() -> i32 {
         received,
         eof,
     ];
-    if results != [-11, -29, 1, -29, 1, 0] || dst[0] != b'x' {
+    if results != [-19, -11, -29, 1, -29, 1, 0] || dst[0] != b'x' {
         println!("FILE_IO_REGRESSION pipe {:?}", results);
         return 1;
     }

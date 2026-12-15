@@ -39,7 +39,7 @@ pub fn sys_fchmodat(dirfd: isize, path_ptr: *const u8, mode: u32) -> isize {
     };
     match base_dir.find_tree(path.as_str(), true) {
         Ok(dentry) => {
-            let mut perm = dentry.inode.get_perm();
+            let mut perm = dentry.inode.get_stat().permissions();
             // 鉴权：仅root或所有者可以修改
             if euid != 0 && perm.uid != euid {
                 return EPERM.as_isize();

@@ -414,17 +414,6 @@ impl File for StandardNetlinkSocket {
         }
     }
 
-    fn get_perm(&self) -> crate::auth::PermStat {
-        let stat = self.get_stat();
-        //从 get_stat 的 mode 中安全截取并转换为 FileMode 权限格式
-        let mode = crate::auth::FileMode::from_bits_truncate(stat.mode as u16);
-        crate::auth::PermStat {
-            mode,
-            uid: stat.uid,
-            gid: stat.gid,
-        }
-    }
-
     fn getdents(&self, _buf: &mut [u8]) -> isize {
         // Socket 不是目录，返回 -1 代表无法进行目录项遍历
         -1

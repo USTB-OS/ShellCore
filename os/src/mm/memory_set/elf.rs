@@ -65,9 +65,9 @@ fn elf_u64(input: &[u8], offset: usize) -> Option<u64> {
     ]))
 }
 
-fn read_file_exact(file: &(dyn File + Send + Sync), mut offset: usize, mut buf: &mut [u8]) -> bool {
+fn read_file_exact(file: &FileMapping, mut offset: usize, mut buf: &mut [u8]) -> bool {
     while !buf.is_empty() {
-        let Ok(read) = file.read_kernel_at(offset, buf) else {
+        let Ok(read) = file.read_at(offset, buf) else {
             return false;
         };
         if read == 0 || read > buf.len() {
@@ -80,10 +80,6 @@ fn read_file_exact(file: &(dyn File + Send + Sync), mut offset: usize, mut buf: 
         buf = &mut buf[read..];
     }
     true
-}
-
-fn elf_file_size(file: &(dyn File + Send + Sync)) -> Option<usize> {
-    usize::try_from(file.get_stat().size).ok()
 }
 
 fn elf_load_align(raw_align: usize) -> Option<usize> {
@@ -102,8 +98,8 @@ fn elf_align_up(value: usize, align: usize) -> Option<usize> {
 
 /// Parse only ELF64 metadata from a regular file.  Segment bytes remain in
 /// the inode/page cache and are never copied into a temporary ELF buffer.
-fn parse_elf64_file(file: &(dyn File + Send + Sync)) -> Option<ParsedElf> {
-    let file_size = elf_file_size(file)?;
+fn parse_elf64_file(file: &FileMapping) -> Option<ParsedElf> {
+    let file_size = file.size();
     if file_size < ELF64_EHDR_SIZE {
         return None;
     }
@@ -342,8 +338,8 @@ impl MemorySet {
     /// Build an ELF address space directly from regular files.  Only ELF
     /// metadata is read into kernel memory; PT_LOAD pages are faulted from the
     /// file page cache and private writable pages use COW.
-    pub fn from_elf_file_with_interp_loader<F>(
-        main_file: Arc<dyn File + Send + Sync>,
+    pub(crate) fn from_elf_file_with_interp_loader<F>(
+        main_file: FileMapping,
         mut load_interp: F,
     ) -> Option<(
         Self,
@@ -357,9 +353,9 @@ impl MemorySet {
         Option<usize>,
     )>
     where
-        F: FnMut(&str) -> Option<Arc<dyn File + Send + Sync>>,
+        F: FnMut(&str) -> Option<FileMapping>,
     {
-        let main_elf = parse_elf64_file(main_file.as_ref())?;
+        let main_elf = parse_elf64_file(&main_file)?;
         let main_load_align = main_elf
             .loads
             .iter()
@@ -416,7 +412,7 @@ impl MemorySet {
                 );
                 return None;
             };
-            let interp_elf = parse_elf64_file(interp_file.as_ref())?;
+            let interp_elf = parse_elf64_file(&interp_file)?;
             // The interpreter is itself relocated at a runtime base. An
             // ET_EXEC interpreter requires a fixed layout and cannot be
             // treated as position-independent here.
@@ -537,7 +533,7 @@ impl MemorySet {
     /// subsequent BSS pages are lazy anonymous frames.
     fn map_elf_file_segment(
         &self,
-        file: Arc<dyn File + Send + Sync>,
+        file: FileMapping,
         start: usize,
         file_offset: usize,
         file_size: usize,
@@ -611,7 +607,7 @@ impl MemorySet {
         start: usize,
         end: usize,
         permission: MapPermission,
-        file: Arc<dyn File + Send + Sync>,
+        file: FileMapping,
         page_offset: usize,
         page_cache_cow: bool,
         file_zero_from: Option<usize>,

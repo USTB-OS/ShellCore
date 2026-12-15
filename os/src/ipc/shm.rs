@@ -1,9 +1,9 @@
 use crate::id_allocator::RecycleAllocator;
 use crate::sync::MPSafeCell;
 use crate::fs::tmpfs::TmpfsFileInode;
-use crate::fs::{OSInode, VfsInode, Dentry};
+use crate::fs::FileMapping;
 
-use alloc::sync::{Arc, Weak};
+use alloc::sync::Arc;
 use spin::Mutex;
 use alloc::collections::BTreeMap;
 use super::IpcPerm;
@@ -84,8 +84,7 @@ pub struct Shm {
     id: u32,
     // 状态信息，注意和inode stat不同
     pub stat: Mutex<ShmidDs>,
-    //
-    inner: Arc<OSInode>,
+    inode: Arc<TmpfsFileInode>,
 }
 
 impl Shm {
@@ -106,17 +105,8 @@ impl Shm {
             shm_lpid: 0,
             shm_nattch: 0,
         };
-        let mut trunc = TmpfsFileInode::new(0o0777);
-        trunc.truncate(size);
-        let tmpfs = Arc::new(trunc);
-        // 孤儿 Dentry：不挂 VFS 树，仅满足 OSInode 的类型要求
-        let dentry = Dentry::new(
-            alloc::format!("shm_{}", id),
-            tmpfs.clone(),
-            Weak::new(),
-        );
-        let os_inode = Arc::new(OSInode::new(true, true, false, dentry));
-        Self { id, stat: Mutex::new(stat), inner: os_inode }
+        let inode = Arc::new(TmpfsFileInode::with_size(0o777, size));
+        Self { id, stat: Mutex::new(stat), inode }
     }
     pub fn get_id(&self) -> u32 {
         self.id
@@ -151,8 +141,8 @@ impl Shm {
         s.shm_perm.gid = gid;
         s.shm_perm.mode = mode;
     }
-    pub fn inner(&self) -> Arc<OSInode> {
-        self.inner.clone()
+    pub(crate) fn mapping(&self, writable: bool) -> FileMapping {
+        FileMapping::new(self.inode.clone(), writable)
     }
 }
 

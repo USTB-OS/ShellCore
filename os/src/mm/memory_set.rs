@@ -21,9 +21,9 @@ use super::{PageSize, PhysAddr, PhysPageNum, VirtAddr, VirtPageNum};
 use super::{StepByOne, VPNRange};
 #[allow(unused)]
 use crate::arch::config::*;
-use crate::fs::File;
+use crate::fs::FileMapping;
 use crate::mm::PageSize::Page4K;
-use crate::mm::{boot_memory, get_free_frames, mmap, UserBuffer, UserBufferSegment};
+use crate::mm::{boot_memory, get_free_frames, mmap};
 use crate::syscall::errno::Errno;
 use crate::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use alloc::collections::BTreeMap;

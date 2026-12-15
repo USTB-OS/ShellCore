@@ -19,7 +19,7 @@ pub fn sys_fchmod(fd: usize, mode: u32) -> isize {
         None => return EBADF.as_isize(),
     };
 
-    let mut perm = dentry.inode.get_perm();
+    let mut perm = dentry.inode.get_stat().permissions();
     // 鉴权：仅root或所有者可以修改
     if euid != 0 && perm.uid != euid {
         return EPERM.as_isize();

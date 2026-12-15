@@ -163,13 +163,13 @@ impl MemorySet {
     /// 当前实现下所有映射都为懒分配，
     /// 首次访问时由 handle_page_fault 分配物理页并映射。
     /// 目前暂时固定用 4KB 页。
-    pub fn mmap(
+    pub(crate) fn mmap(
         &self,
         addr: usize,
         length: usize,
         prot: mmap::MMapProt,
         mmap_flags: mmap::MMapFlags,
-        file_inner: Option<Arc<dyn File + Send + Sync>>,
+        file_inner: Option<FileMapping>,
         offset: usize,
     ) -> Result<usize, isize> {
         // 最少分配一页，似乎没必要，暂时注释
@@ -201,7 +201,7 @@ impl MemorySet {
             permission |= MapPermission::U;
         }
 
-        // 文件分支提前取出 file，避免循环内 move。
+        // 先校验后端，避免 MAP_FIXED 失败时破坏原映射。
         let file_opt = if is_anonymous {
             None
         } else {
@@ -238,40 +238,28 @@ impl MemorySet {
             addr
         };
 
-        if is_anonymous {
-            // 匿名 mmap 只创建区域元数据。首次访问由 handle_page_fault
-            // 分配并清零一个物理页，不再在这里遍历整个线程栈。
-            let mut area = MapArea::new(
-                VirtAddr::from(start_va),
-                VirtAddr::from(start_va + length),
-                MapType::Framed,
-                permission,
-                PageSize::Page4K,
-            );
-            area.is_shared = is_shared;
-            if is_shared {
-                area.anonymous_shared_frames = Some(Arc::new(Mutex::new(BTreeMap::new())));
-            }
-            let key = area.vpn_range.get_start();
-            areas
-                .regions
-                .insert(key, Arc::new(VersionedArea::new(area)));
+        // mmap 仅登记区域，首次访问时再按映射类型分配或加载页面。
+        let map_type = if file_opt.is_some() {
+            MapType::File
         } else {
-            let file = file_opt.clone().unwrap();
-            let mut area = MapArea::new(
-                VirtAddr::from(start_va),
-                VirtAddr::from(start_va + length),
-                MapType::File,
-                permission,
-                PageSize::Page4K,
-            );
-            area.backing_file = Some((file, page_offset));
-            area.is_shared = is_shared;
-            let key = area.vpn_range.get_start();
-            areas
-                .regions
-                .insert(key, Arc::new(VersionedArea::new(area)));
+            MapType::Framed
+        };
+        let mut area = MapArea::new(
+            VirtAddr::from(start_va),
+            VirtAddr::from(start_va + length),
+            map_type,
+            permission,
+            PageSize::Page4K,
+        );
+        area.backing_file = file_opt.map(|file| (file, page_offset));
+        area.is_shared = is_shared;
+        if is_shared && area.backing_file.is_none() {
+            area.anonymous_shared_frames = Some(Arc::new(Mutex::new(BTreeMap::new())));
         }
+        let key = area.vpn_range.get_start();
+        areas
+            .regions
+            .insert(key, Arc::new(VersionedArea::new(area)));
 
         if needs_tlb_flush {
             // Keep the new fixed mapping private from layout writers until

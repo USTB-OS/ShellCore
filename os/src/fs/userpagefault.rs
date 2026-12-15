@@ -91,14 +91,6 @@ impl File for UserPageFaultInfo {
     }
     fn write(&self, _buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> { Err(Errno::EBADF) }
 
-    /// 获取文件权限信息
-    fn get_perm(&self) -> PermStat{
-        PermStat {
-            mode: crate::auth::FileMode::from_bits_truncate(0o444), // 只读权限
-            uid: 0,
-            gid: 0,
-        }
-    }
     /// get the stat of the file
     fn get_stat(&self) -> super::Stat {
         super::Stat {

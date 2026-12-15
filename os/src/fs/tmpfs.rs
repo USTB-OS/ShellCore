@@ -1,6 +1,6 @@
 use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
 use super::{Stat, VfsInode};
-use crate::auth::{FileMode, PermStat};
+use crate::auth::PermStat;
 use crate::drivers::loopdev::*;
 use crate::fs::devfs::NullInode;
 use crate::fs::devfs::RtcInode;
@@ -38,6 +38,10 @@ pub struct TmpfsFileInode {
 
 impl TmpfsFileInode {
     pub fn new(mode: u32) -> Self {
+        Self::with_size(mode, 0)
+    }
+
+    pub(crate) fn with_size(mode: u32, size: usize) -> Self {
         let file_type = mode & 0o170000;
         let full_mode = if file_type == 0 {
             0o100000 | (mode & 0o7777)
@@ -51,7 +55,7 @@ impl TmpfsFileInode {
         stat.ino = get_next_ino();
         Self {
             pages: Mutex::new(BTreeMap::new()),
-            size: Mutex::new(0),
+            size: Mutex::new(size),
             stat: Mutex::new(stat),
         }
     }
@@ -162,14 +166,6 @@ impl InodeMetadata for TmpfsFileInode {
         stat.size = file_size;
         stat.blocks = (file_size + 511) / 512;
         stat
-    }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.stat.lock();
-        PermStat {
-            mode: FileMode::from_bits_truncate(stat.mode as u16),
-            uid: stat.uid,
-            gid: stat.gid,
-        }
     }
     fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         let mut stat = self.stat.lock();
@@ -293,14 +289,6 @@ impl InodeMetadata for TmpfsDirInode {
     }
     fn get_stat(&self) -> super::Stat {
         *self.stat.lock()
-    }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.stat.lock();
-        PermStat {
-            mode: FileMode::from_bits_truncate(stat.mode as u16),
-            uid: stat.uid,
-            gid: stat.gid,
-        }
     }
     fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         let mut stat = self.stat.lock();
@@ -909,14 +897,6 @@ impl InodeMetadata for TmpfsFsSymbolicLinkInode {
         let mut stat = *self.stat.lock();
         stat.size = self.target.len() as i64;
         stat
-    }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.stat.lock();
-        PermStat {
-            mode: FileMode::from_bits_truncate(stat.mode as u16),
-            uid: stat.uid,
-            gid: stat.gid,
-        }
     }
     fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         let mut stat = self.stat.lock();

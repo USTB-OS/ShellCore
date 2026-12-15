@@ -46,7 +46,7 @@ pub fn sys_fchownat(dirfd: isize, path_ptr: *const u8, owner: u32, group: u32) -
     };
     match base_dir.find_tree(path.as_str(), true) {
         Ok(dentry) => {
-            let mut perm = dentry.inode.get_perm();
+            let mut perm = dentry.inode.get_stat().permissions();
             // owner/group 参数为 0xffffffff 表示不修改对应项
             let req_owner = if owner == 0xffffffff {
                 None

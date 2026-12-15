@@ -88,10 +88,17 @@ pub fn sys_mmap(start: usize, len: usize, port: i32, flags: i32, fd: i32, off: u
         }
     }
 
+    let backing = match file_inner {
+        Some(file) => match crate::fs::FileMapping::from_file(file.as_ref()) {
+            Ok(mapping) => Some(mapping),
+            Err(err) => return err.as_isize(),
+        },
+        None => None,
+    };
     let Some(mm) = crate::process::try_current_user_mm() else {
         return EINVAL.as_isize();
     };
-    let ret = match mm.mmap(start, len, mmap_prot, mmap_flags, file_inner, off) {
+    let ret = match mm.mmap(start, len, mmap_prot, mmap_flags, backing, off) {
         Ok(addr) => addr,
         Err(errno) => return errno,
     };

@@ -398,7 +398,7 @@ fn set_owner_from_current(inode: &dyn super::InodeMetadata) -> Result<(), Errno>
         let c = cred.exclusive_access();
         (c.fsuid(), c.fsgid())
     };
-    let mut perm = inode.get_perm();
+    let mut perm = inode.get_stat().permissions();
     perm.uid = uid;
     perm.gid = gid;
     inode.set_perm(perm)

@@ -2,9 +2,7 @@
 use crate::syscall::errno::Errno;
 use super::File;
 use super::VfsInode;
-use crate::auth::PermStat;
 use crate::fs::file_tree::*;
-use crate::fs::TimeSpec;
 use crate::mm::PhysPageNum;
 use crate::mm::UserBuffer;
 use crate::task::current_task;
@@ -224,11 +222,6 @@ impl File for OSInode {
         Ok(total)
     }
 
-    fn read_kernel_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, Errno> {
-        offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
-        self.inode().read_at(offset, buf)
-    }
-
     fn write_at(&self, offset: usize, buf: UserBuffer) -> Result<usize, Errno> {
         let inode = self.inode();
         offset.checked_add(buf.len()).ok_or(Errno::EINVAL)?;
@@ -353,18 +346,6 @@ impl File for OSInode {
         Some(self.dentry.clone())
     }
 
-    fn set_time(&self, atime: &TimeSpec, mtime: &TimeSpec) -> Result<(), Errno> {
-        self.inode().set_time(atime, mtime)
-    }
-
-    fn get_perm(&self) -> crate::auth::PermStat {
-        self.inode().get_perm()
-    }
-
-    fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
-        self.inode().set_perm(perm)
-    }
-
     fn lseek(&self, offset: isize, whence: i32) -> isize {
         const SEEK_SET: i32 = 0; // 从文件开头算起
         const SEEK_CUR: i32 = 1; // 从当前位置算起
@@ -413,15 +394,6 @@ impl File for OSInode {
 
         // 5. 成功返回新的偏移量
         new_offset as isize
-    }
-
-    fn get_shared_page(&self, page_offset: usize) -> Result<Arc<crate::fs::PageCache>, Errno> {
-        // 转发给底层的具体文件系统 Inode
-        self.inode().get_shared_page(page_offset)
-    }
-
-    fn get_file_page(&self, page_offset: usize) -> Result<Option<Arc<crate::fs::PageCache>>, Errno> {
-        self.inode().get_file_page(page_offset)
     }
 
     fn truncate(&self, len: usize) -> Result<(), Errno> {

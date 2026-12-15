@@ -709,6 +709,11 @@ impl InodeDirectory for Ext4Inode {
 }
 
 impl InodePages for Ext4Inode {
+    fn write_back_page(&self, page: usize) {
+        crate::fs::SHARED_PAGE_CACHE_MANAGER.write_back_page_cache(self.ino(), page);
+    }
+
+
     fn get_shared_page(&self, logical_block: usize) -> Result<Arc<crate::fs::PageCache>, Errno> {
         self.writable_page(logical_block)
     }

@@ -3,7 +3,6 @@ use crate::mm::{PageSize, UserBuffer};
 use crate::sync::MPSafeCell;
 use alloc::sync::{Arc, Weak};
 use crate::mm::{frame_alloc, FrameTracker}; 
-use crate::auth::{PermStat, FileMode};
 use crate::process::{
     block_current_and_run_next_if, check_pending_signal, pending_signal_should_restart,
     wake_up_one, wake_up_task, SignalFlags,
@@ -347,13 +346,6 @@ impl File for Pipe {
             mode: 0o010000,
             ..Default::default()
         }
-    }
-
-    fn get_perm(&self) -> crate::auth::PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
     }
 
     

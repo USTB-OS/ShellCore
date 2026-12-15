@@ -1,6 +1,5 @@
 // os/src/net/socket.rs
 use crate::syscall::errno::Errno;
-use crate::auth::{FileMode, PermStat}; // 引入权限相关的类型
 use crate::fs::OpenFlags;
 use crate::fs::{File, Stat}; // 引入 File trait 和 Stat
 use crate::mm::UserBuffer; // 引入 UserBuffer
@@ -438,12 +437,6 @@ impl File for TcpSocket {
         }
     }
 
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
-    }
     fn getdents(&self, _buf: &mut [u8]) -> isize {
         -1
     }
@@ -758,13 +751,6 @@ impl File for UdpSocket {
         }
     }
 
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
-    }
-
     fn getdents(&self, _buf: &mut [u8]) -> isize {
         -1
     }
@@ -1015,16 +1001,6 @@ impl File for UnixSocket {
             ctime_sec: 0,
             ctime_nsec: 0,
             __unused: [0; 2],
-        }
-    }
-
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let mode = FileMode::from_bits_truncate(stat.mode as u16);
-        PermStat {
-            mode,
-            uid: stat.uid,
-            gid: stat.gid,
         }
     }
 
@@ -1298,16 +1274,6 @@ impl File for RawSocket {
             ctime_sec: 0,
             ctime_nsec: 0,
             __unused: [0; 2],
-        }
-    }
-
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let mode = FileMode::from_bits_truncate(stat.mode as u16);
-        PermStat {
-            mode,
-            uid: stat.uid,
-            gid: stat.gid,
         }
     }
 

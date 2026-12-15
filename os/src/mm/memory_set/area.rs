@@ -84,7 +84,7 @@ pub(in crate::mm) struct MapArea {
     /// 阻止换出标志，目前的实现实际上无意义
     pub(super) is_locked: bool,
     // 记录文件信息和页偏移，其中页偏移的语义为映射起始页在文件中的页偏移量
-    pub(super) backing_file: Option<(Arc<dyn File + Send + Sync>, usize)>,
+    pub(super) backing_file: Option<(FileMapping, usize)>,
     /// A private file mapping which initially maps clean page-cache frames.
     /// Writable pages are deliberately installed read-only and become private
     /// through the normal COW fault path on their first store.
@@ -194,8 +194,7 @@ impl MapArea {
                     if let Some((file, base_offset)) = &self.backing_file {
                         let file_page_offset =
                             *base_offset + (vpn.0 - self.vpn_range.get_start().0);
-                        let man = &crate::fs::SHARED_PAGE_CACHE_MANAGER;
-                        man.write_back_page_cache(file.get_stat().ino, file_page_offset);
+                        file.write_back(file_page_offset);
                     }
                 }
 
@@ -345,20 +344,14 @@ impl MapArea {
         let Some(file_page_offset) = base_page_offset.checked_add(relative_page) else {
             return false;
         };
-        let Some(file_size) = usize::try_from(file.get_stat().size).ok() else {
-            return false;
-        };
-        let file_end_page_offset = file_size
-            .checked_add(PAGE_SIZE - 1)
-            .map(|end| end / PAGE_SIZE)
-            .unwrap_or(usize::MAX);
+        let file_end_page_offset = file.size().div_ceil(PAGE_SIZE);
         if file_page_offset >= file_end_page_offset {
             return false;
         }
 
         let frame = if self.page_cache_cow {
-            match file.get_file_page(file_page_offset) {
-                Ok(Some(cache)) => cache.lock().frame.clone(),
+            match file.file_frame(file_page_offset) {
+                Ok(Some(frame)) => frame,
                 Err(_) => return false,
                 Ok(None) => {
                     // A sparse hole is zero-filled but must not force ext4 to
@@ -371,10 +364,9 @@ impl MapArea {
                 }
             }
         } else {
-            let Ok(cache) = file.get_shared_page(file_page_offset) else {
+            let Ok(frame) = file.shared_frame(file_page_offset) else {
                 return false;
             };
-            let frame = cache.lock().frame.clone();
             frame
         };
         let ppn = frame.ppn;
@@ -410,7 +402,6 @@ impl MapArea {
 
         let available_pages = self.vpn_range.get_end().0 - fault_vpn.0;
         let mut frames: Vec<(VirtPageNum, FrameTracker)> = Vec::new();
-        let mut buffers = Vec::new();
         for index in 0..core::cmp::min(READ_AHEAD_PAGES, available_pages) {
             let vpn = VirtPageNum::from(fault_vpn.0 + index);
             if page_table.translate(vpn).is_some_and(|pte| pte.is_valid()) {
@@ -419,18 +410,25 @@ impl MapArea {
             let Some(frame) = frame_alloc(page_size) else {
                 break;
             };
-            buffers.push(
-                UserBufferSegment::from_frame(frame.clone(), 0, frame.page_size.size()).unwrap(),
-            );
+            let Some(offset) = file_offset.checked_add(index * PAGE_SIZE) else {
+                break;
+            };
+            let bytes = frame.get_bytes_array();
+            let Ok(n) = file.read_at(offset, bytes) else {
+                // 预读失败时仍可提交之前成功读出的页面。
+                break;
+            };
+            bytes[n..].fill(0);
+            let short = n < bytes.len();
             frames.push((vpn, frame));
+            if short {
+                break;
+            }
         }
         if frames.is_empty() {
             return false;
         }
 
-        if file.read_at(file_offset, UserBuffer::new(buffers)).is_err() {
-            return false;
-        }
         if let Some(zero_from) = self.file_zero_from {
             for (vpn, frame) in &frames {
                 let page_start = vpn.0 * PAGE_SIZE;
@@ -616,7 +614,7 @@ impl MapArea {
         let area_start = self.vpn_range.get_start().0.checked_mul(PAGE_SIZE)?;
         let mapping_offset = va.0.checked_sub(area_start)?;
         Some(FutexKey::Shared {
-            object: FutexSharedObject::File(file.get_stat().ino),
+            object: FutexSharedObject::File(file.ino()),
             offset: page_offset
                 .checked_mul(PAGE_SIZE)?
                 .checked_add(mapping_offset)?,

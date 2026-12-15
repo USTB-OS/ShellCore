@@ -70,12 +70,12 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
     };
     let mmap_flags = mmap::MMapFlags::MAP_SHARED;
 
-    let tmpfs = shm.inner();
+    let mapping = shm.mapping(!is_readonly);
 
     let Some(mm) = crate::process::try_current_user_mm() else {
         return EINVAL.as_isize();
     };
-    let mapped_addr = match mm.mmap(attach_addr, shm_size, prot, mmap_flags, Some(tmpfs), 0) {
+    let mapped_addr = match mm.mmap(attach_addr, shm_size, prot, mmap_flags, Some(mapping), 0) {
         Ok(addr) => addr,
         Err(e) => return e,
     };

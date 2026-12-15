@@ -1,5 +1,7 @@
 //! File trait & inode(dir, file, pipe, stdin, stdout)
 
+mod mapping;
+pub(crate) use mapping::FileMapping;
 mod vfs;
 pub use vfs::{InodeDirectory, InodeMetadata, InodePages, VfsInode};
 
@@ -36,7 +38,7 @@ use alloc::string::String;
 use core::any::Any;
 pub mod epoll; 
 pub use epoll::{EpollFile, EpollEvent}; 
-use crate::auth::PermStat;
+use crate::auth::{FileMode, PermStat};
 use crate::sync::{MPSafeCell, WaitQueue};
 
 /// trait File for all file types
@@ -61,16 +63,7 @@ pub trait File: Send + Sync {
     fn write_at(&self, _offset: usize, _buf: UserBuffer) -> Result<usize, Errno> {
         Err(Errno::ESPIPE)
     }
-    /// 加载可执行文件时，直接读入内核缓冲区。
-    fn read_kernel_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, Errno> {
-        Err(Errno::ESPIPE)
-    }
-    /// 获取文件权限信息
-    fn get_perm(&self) -> PermStat;
-    fn set_perm(&self, _perm: PermStat) -> Result<(), Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-    /// get the stat of the file
+    /// 单次读取元数据快照，权限从 Stat::permissions 派生。
     fn get_stat(&self) -> Stat;
     /// 获取目录下的所有目录项
     fn getdents(&self, _buf: &mut [u8]) -> isize;
@@ -110,17 +103,8 @@ pub trait File: Send + Sync {
     fn as_any(&self) -> &dyn Any {
         unimplemented!("as_any not implemented for this file type")
     }
-    fn set_time(&self, _atime: &TimeSpec, _mtime: &TimeSpec) -> Result<(), Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
     fn truncate(&self, _len: usize) -> Result<(), Errno> {
         Err(Errno::EINVAL)
-    }
-    fn get_shared_page(&self, _page: usize) -> Result<Arc<PageCache>, Errno> {
-        Err(Errno::ENODEV)
-    }
-    fn get_file_page(&self, _page: usize) -> Result<Option<Arc<PageCache>>, Errno> {
-        Err(Errno::ENODEV)
     }
     /// ioctl 设备控制，默认返回 ENOTTY（不支持的 ioctl 请求）
     fn ioctl(&self, _request: u32, _argp: usize, _mm: &crate::mm::MemorySet) -> isize {
@@ -273,6 +257,16 @@ pub fn init_test_env() {
 }
 
 const MAX_SYMLINK_DEPTH: usize = 8; // 地雷1：防止无限递归导致内核栈溢出
+
+impl Stat {
+    pub(crate) fn permissions(&self) -> PermStat {
+        PermStat {
+            mode: FileMode::from_bits_truncate(self.mode as u16),
+            uid: self.uid,
+            gid: self.gid,
+        }
+    }
+}
 
 pub fn stat_to_statx(stat: Stat) -> Statx {
     Statx {

@@ -7,7 +7,6 @@ use crate::task::suspend_current_and_run_next;
 use lazy_static::*;
 use crate::sync::{MPSafeCell, WaitQueue};
 use alloc::sync::Arc;
-use crate::auth::{PermStat, FileMode};
 use core::any::Any;
 
 lazy_static! {
@@ -97,13 +96,6 @@ impl File for Stdin {
         }
     }
 
-    fn get_perm(&self) -> crate::auth::PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
-    }
-
     
     fn getdents(&self, _buf: &mut [u8]) -> isize {
         trace!("Stdin: getdents called on stdin, returning -1");
@@ -145,12 +137,6 @@ impl File for Stdout {
             ..Default::default()
         }
     }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
-    }
         fn getdents(&self, _buf: &mut [u8]) -> isize {
         trace!("Stdout: getdents called on stdout, returning -1");
         -1
@@ -186,12 +172,6 @@ impl File for Stderr {
             blksize: 4096,
             ..Default::default()
         }
-    }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
     }
         fn getdents(&self, _buf: &mut [u8]) -> isize {
         trace!("Stderr: getdents called on stderr, returning -1");

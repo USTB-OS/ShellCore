@@ -5,7 +5,7 @@ use crate::arch::timer::get_time_us;
 use crate::arch::trap::{trap_handler, TrapContext};
 #[cfg(target_arch = "riscv64")]
 use crate::drivers::net::EthernetDevice;
-use crate::fs::{open_file, File, OpenFlags};
+use crate::fs::{open_file, FileMapping, OpenFlags};
 use crate::mm::{kernel_token, pin_user_writable, write_user, MemorySet};
 use crate::process::registry::{tid2task, TID2TCB};
 use crate::process::scheduler::runqueue::wake_up_task;
@@ -66,12 +66,12 @@ fn parse_shebang(data: &[u8]) -> Result<Option<(String, Option<String>)>, isize>
 
 /// Only the first line is relevant for script dispatch.  Keep this separate
 /// from ELF loading so exec never needs a whole-file staging buffer.
-fn read_exec_prefix(file: &dyn File, limit: usize) -> Result<Vec<u8>, Errno> {
-    let size = usize::try_from(file.get_stat().size).unwrap_or(0);
+fn read_exec_prefix(file: &FileMapping, limit: usize) -> Result<Vec<u8>, Errno> {
+    let size = file.size();
     let mut data = vec![0; size.min(limit)];
     let mut offset = 0;
     while offset < data.len() {
-        let read = file.read_kernel_at(offset, &mut data[offset..])?;
+        let read = file.read_at(offset, &mut data[offset..])?;
         if read == 0 || read > data.len() - offset {
             break;
         }
@@ -162,11 +162,11 @@ impl TaskStruct {
             Err(err) => return err.as_isize(),
         };
         let mut executable_path = app_inode.get_dentry().get_full_path();
-        let mut executable_file: Arc<dyn File + Send + Sync> = app_inode.clone();
+        let mut executable_file = FileMapping::new(app_inode.inode().clone(), false);
         {
             let stat = app_inode.inode().get_stat();
             let is_dir = (stat.mode & 0o170000) == 0o040000;
-            let can_exec = app_inode.get_perm().can_execute(uid, gid);
+            let can_exec = stat.permissions().can_execute(uid, gid);
             if is_dir || !can_exec {
                 warn!(
                     "[kernel] sys_exec: target '{}' is not executable (is_dir={}, mode={:#o})",
@@ -181,7 +181,7 @@ impl TaskStruct {
             app_inode.inode().get_size()
         );
         let app_name = app_inode.get_dentry().name();
-        let mut executable_prefix = match read_exec_prefix(app_inode.as_ref(), 256) {
+        let mut executable_prefix = match read_exec_prefix(&executable_file, 256) {
             Ok(prefix) => prefix,
             Err(err) => return err.as_isize(),
         };
@@ -201,9 +201,9 @@ impl TaskStruct {
                 Err(err) => return err.as_isize(),
             };
             executable_path = inode.get_dentry().get_full_path();
-            let stat = inode.get_stat();
+            let stat = inode.inode().get_stat();
             let is_dir = (stat.mode & 0o170000) == 0o040000;
-            if is_dir || !inode.get_perm().can_execute(uid, gid) {
+            if is_dir || !stat.permissions().can_execute(uid, gid) {
                 warn!(
                     "[kernel] sys_exec: script interpreter '{}' is not executable",
                     interpreter
@@ -218,7 +218,8 @@ impl TaskStruct {
             new_args.push(path.clone());
             new_args.extend(args.into_iter().skip(1));
             args = new_args;
-            let interpreter_prefix = match read_exec_prefix(inode.as_ref(), 4) {
+            executable_file = FileMapping::new(inode.inode().clone(), false);
+            let interpreter_prefix = match read_exec_prefix(&executable_file, 4) {
                 Ok(prefix) => prefix,
                 Err(err) => return err.as_isize(),
             };
@@ -229,7 +230,6 @@ impl TaskStruct {
                 );
                 return Errno::ENOEXEC.as_isize();
             }
-            executable_file = inode;
             executable_prefix = interpreter_prefix;
             let inner = self.inner_exclusive_access();
             info!("[kernel] sys_exec: interpreter detour success. Current process PID: {}, basic children count: {}", self.getpid(), inner.children.len());
@@ -261,7 +261,7 @@ impl TaskStruct {
     fn install_exec_image(
         self: &Arc<Self>,
         caller_task: Arc<TaskControlBlock>,
-        elf_file: Arc<dyn File + Send + Sync>,
+        elf_file: FileMapping,
         args: Vec<String>,
         envs: Vec<String>,
         executable_path: String,
@@ -304,8 +304,7 @@ impl TaskStruct {
                 .ok()
                 .map(|inode| {
                     has_interp = true;
-                    let file: Arc<dyn File + Send + Sync> = inode;
-                    file
+                    FileMapping::new(inode.inode().clone(), false)
                 })
         })
         else {

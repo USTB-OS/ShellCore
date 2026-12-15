@@ -16,7 +16,7 @@ pub fn sys_fchown(fd: usize, owner: u32, group: u32) -> isize {
     let Some(dentry) = file.get_dentry() else {
         return EBADF.as_isize();
     };
-    let mut perm = dentry.inode.get_perm();
+    let mut perm = dentry.inode.get_stat().permissions();
     let req_owner = (owner != u32::MAX).then_some(owner);
     let req_group = (group != u32::MAX).then_some(group);
 

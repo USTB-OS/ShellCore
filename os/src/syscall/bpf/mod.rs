@@ -16,7 +16,6 @@ use core::{
 use spin::Mutex;
 
 use crate::{
-    auth::{FileMode, PermStat},
     fs::{File, Stat},
     mm::{pin_user_readable, pin_user_writable, read_user, write_user, MemorySet},
     process::{current_user_mm, FdFlags},
@@ -209,11 +208,6 @@ impl File for BpfMapFile {
     fn readable(&self) -> bool { false }
     fn writable(&self) -> bool { false }
 
-    fn get_perm(&self) -> PermStat {
-        let mode = FileMode::from_bits_truncate(0o600);
-        PermStat { mode, uid: 0, gid: 0 }
-    }
-
     fn get_stat(&self) -> Stat {
         Stat {
             dev: 0,
@@ -379,11 +373,6 @@ impl File for BpfProgFile {
 
     fn readable(&self) -> bool { false }
     fn writable(&self) -> bool { false }
-
-    fn get_perm(&self) -> PermStat {
-        let mode = FileMode::from_bits_truncate(0o600);
-        PermStat { mode, uid: 0, gid: 0 }
-    }
 
     fn get_stat(&self) -> Stat {
         Stat {

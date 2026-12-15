@@ -1,4 +1,4 @@
-use crate::auth::{FileMode, PermStat};
+use crate::auth::PermStat;
 use crate::fs::{Stat, Statx, TimeSpec};
 use crate::syscall::{errno::Errno, fs::Statfs};
 
@@ -8,14 +8,6 @@ pub trait InodeMetadata {
     fn get_stat(&self) -> Stat;
     fn get_statx(&self) -> Statx {
         crate::fs::stat_to_statx(self.get_stat())
-    }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        PermStat {
-            mode: FileMode::from_bits_truncate(stat.mode as u16),
-            uid: stat.uid,
-            gid: stat.gid,
-        }
     }
     fn set_perm(&self, _perm: PermStat) -> Result<(), Errno> {
         Err(Errno::EROFS)

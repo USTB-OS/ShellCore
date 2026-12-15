@@ -125,15 +125,12 @@ impl InodeMetadata for MemFdInode {
     fn ino(&self) -> u64 {
         self.ino
     }
-    fn get_perm(&self) -> PermStat {
-        self.perms.lock().clone()
-    }
     fn set_perm(&self, perm: PermStat) -> Result<(), Errno> {
         *self.perms.lock() = perm;
         Ok(())
     }
     fn get_stat(&self) -> super::Stat {
-        let perms = self.get_perm();
+        let perms = self.perms.lock().clone();
         let size = self.get_size();
         super::Stat {
             dev: 0,
@@ -155,25 +152,6 @@ impl InodeMetadata for MemFdInode {
             ctime_sec: 0,
             ctime_nsec: 0,
             __unused: [0; 2],
-        }
-    }
-    fn get_statx(&self) -> super::Statx {
-        let perms = self.get_perm();
-        let size = self.get_size();
-        super::Statx {
-            stx_mask: 0,
-            stx_blksize: self.page_size.size() as u32,
-            stx_attributes: 0,
-            stx_nlink: 1,
-            stx_uid: perms.uid,
-            stx_gid: perms.gid,
-            stx_mode: perms.mode.bits(),
-            __spare0: [0; 1],
-            stx_ino: self.ino as u64,
-            stx_size: size as u64,
-            stx_blocks: ((size as u64) + 511) / 512,
-            stx_attributes_mask: 0,
-            ..Default::default()
         }
     }
 }

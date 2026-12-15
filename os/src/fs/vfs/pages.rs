@@ -3,6 +3,9 @@ use crate::syscall::errno::Errno;
 use alloc::sync::Arc;
 
 pub trait InodePages {
+    /// 解除共享映射时同步文件页。纯内存文件无需写回。
+    fn write_back_page(&self, _page: usize) {}
+
     /// 可写共享映射允许分配文件块。
     fn get_shared_page(&self, _page: usize) -> Result<Arc<PageCache>, Errno> {
         Err(Errno::ENODEV)

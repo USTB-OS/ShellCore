@@ -1,7 +1,6 @@
 use crate::syscall::errno::Errno;
 use crate::fs::{File, Stat, Dentry};
 use crate::mm::UserBuffer;
-use crate::auth::{PermSet, PermStat, FileMode};
 use crate::process::scheduler::wait::wake_up_all_mp;
 use crate::sync::{MPSafeCell, WaitQueue};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -64,12 +63,6 @@ impl File for EpollFile {
             size: 0, blksize: 0, __pad2: 0, blocks: 0, atime_sec: 0, atime_nsec: 0,
             mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
-    }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
     }
         fn getdents(&self, _buf: &mut [u8]) -> isize { -1 }
     fn get_dentry(&self) -> Option<Arc<Dentry>> { None }
@@ -168,12 +161,6 @@ impl File for EventFile {
             size: 0, blksize: 0, __pad2: 0, blocks: 0, atime_sec: 0, atime_nsec: 0,
             mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
-    }
-    fn get_perm(&self) -> PermStat {
-        let stat = self.get_stat();
-        let (mode, uid, gid) = (stat.mode, stat.uid, stat.gid);
-        let mode = FileMode::from_bits_truncate(mode as u16);
-        PermStat { mode, uid, gid }
     }
         fn getdents(&self, _buf: &mut [u8]) -> isize { -1 }
     fn get_dentry(&self) -> Option<Arc<Dentry>> { None }

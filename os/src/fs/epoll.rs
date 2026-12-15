@@ -1,12 +1,11 @@
 use crate::syscall::errno::Errno;
-use crate::fs::{File, Stat, Dentry};
+use crate::fs::{File, Stat};
 use crate::mm::UserBuffer;
 use crate::process::scheduler::wait::wake_up_all_mp;
 use crate::sync::{MPSafeCell, WaitQueue};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use spin::Mutex;
-use core::any::Any;
 
 /// Epoll 事件
 #[repr(C)]
@@ -28,7 +27,7 @@ pub struct EpollFile {
     /// 
     /// bug：文件被关闭后 fd 可能被重用，后续应该修改
     /// 但现在的实现能跑通 buildstorm
-    pub watched_files: Mutex<BTreeMap<usize, Arc<dyn File + Send + Sync>>>,
+    pub watched_files: Mutex<BTreeMap<usize, Arc<dyn File>>>,
     // Readiness state used to implement edge-triggered and one-shot delivery.
     pub last_ready: Mutex<BTreeSet<usize>>,
     pub oneshot_disabled: Mutex<BTreeSet<usize>>,
@@ -64,10 +63,6 @@ impl File for EpollFile {
             mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-        fn getdents(&self, _buf: &mut [u8]) -> isize { -1 }
-    fn get_dentry(&self) -> Option<Arc<Dentry>> { None }
-    fn lseek(&self, _offset: isize, _whence: i32) -> isize { -1 }
-    fn as_any(&self) -> &dyn Any { self }
 }
 
 /// Event 文件
@@ -162,11 +157,7 @@ impl File for EventFile {
             mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-        fn getdents(&self, _buf: &mut [u8]) -> isize { -1 }
-    fn get_dentry(&self) -> Option<Arc<Dentry>> { None }
-    fn lseek(&self, _offset: isize, _whence: i32) -> isize { -1 }
     fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
         alloc::vec![self.poll_waiters.clone()]
     }
-    fn as_any(&self) -> &dyn Any { self }
 }

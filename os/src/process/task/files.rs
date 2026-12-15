@@ -31,15 +31,15 @@ impl FileDescriptorTable {
         while self.fds.len() < target_len { self.fds.push(FileDescriptor::empty()); }
         true
     }
-    pub fn set_fd(&mut self, fd: usize, file: Arc<dyn File + Send + Sync>, flags: FdFlags, status: usize) { debug_assert!(fd < self.fds.len()); self.fds[fd] = FileDescriptor::new(file, flags, status); }
+    pub fn set_fd(&mut self, fd: usize, file: Arc<dyn File>, flags: FdFlags, status: usize) { debug_assert!(fd < self.fds.len()); self.fds[fd] = FileDescriptor::new(file, flags, status); }
     pub fn clear_fd(&mut self, fd: usize) { self.fds[fd] = FileDescriptor::empty(); }
 }
 #[derive(Clone)]
-pub struct FileDescriptor { pub file: Option<Arc<dyn File + Send + Sync>>, pub flags: FdFlags, pub status: usize }
+pub struct FileDescriptor { pub file: Option<Arc<dyn File>>, pub flags: FdFlags, pub status: usize }
 const FD_STATUS_RESERVED: usize = 1usize << (usize::BITS as usize - 1);
 impl FileDescriptor {
     pub fn empty() -> Self { Self { file: None, flags: FdFlags::empty(), status: 0 } }
-    pub fn new(file: Arc<dyn File + Send + Sync>, flags: FdFlags, status: usize) -> Self { Self { file: Some(file), flags, status: status & !FD_STATUS_RESERVED } }
+    pub fn new(file: Arc<dyn File>, flags: FdFlags, status: usize) -> Self { Self { file: Some(file), flags, status: status & !FD_STATUS_RESERVED } }
     pub fn reserved() -> Self { Self { file: None, flags: FdFlags::empty(), status: FD_STATUS_RESERVED } }
     pub fn is_available(&self) -> bool { self.file.is_none() && (self.status & FD_STATUS_RESERVED) == 0 }
 }

@@ -9,7 +9,6 @@ use crate::task::current_task;
 use alloc::string::String;
 use alloc::sync::Arc;
 use bitflags::*;
-use core::any::Any;
 use spin::Mutex;
 
 pub struct OSInode {
@@ -244,7 +243,7 @@ impl File for OSInode {
         self.inode().get_stat()
     }
 
-    fn getdents(&self, buf: &mut [u8]) -> isize {
+    fn getdents(&self, buf: &mut [u8]) -> Result<usize, Errno> {
         let mut inner = self.inner.lock();
         let OSInodeInner {
             offset,
@@ -271,12 +270,9 @@ impl File for OSInode {
             // fully validated. A malformed lower implementation cannot make
             // us silently skip records on the next call.
             let mut next_offset = *offset;
-            let read_bytes = match self.inode().getdents(&mut next_offset, buf) {
-                Ok(n) => n,
-                Err(err) => return err.as_isize(),
-            };
+            let read_bytes = self.inode().getdents(&mut next_offset, buf)?;
             if !validate_dirent_records(buf, read_bytes) {
-                return crate::syscall::errno::Errno::EIO.as_isize();
+                return Err(Errno::EIO);
             }
 
             if read_bytes != 0 {
@@ -294,7 +290,7 @@ impl File for OSInode {
                 // following zero-byte read confirms their lower EOF.
                 let lower_size = self.inode().get_size();
                 if lower_size == 0 || next_offset < lower_size {
-                    return buf_offset as isize;
+                    return Ok(buf_offset);
                 }
                 overlay.lower_done = true;
             } else {
@@ -303,7 +299,7 @@ impl File for OSInode {
                 // without advancing. It is not lower EOF and must not expose
                 // mounts ahead of lower entries.
                 if lower_size != 0 && next_offset < lower_size && next_offset == *offset {
-                    return 0;
+                    return Ok(0);
                 }
                 *offset = next_offset;
                 overlay.lower_done = true;
@@ -336,9 +332,9 @@ impl File for OSInode {
         }
 
         if buf_offset == 0 && overlay.mounted_offset < overlay.mounted_children.len() {
-            crate::syscall::errno::Errno::EINVAL.as_isize()
+            Err(Errno::EINVAL)
         } else {
-            buf_offset as isize
+            Ok(buf_offset)
         }
     }
 
@@ -346,29 +342,22 @@ impl File for OSInode {
         Some(self.dentry.clone())
     }
 
-    fn lseek(&self, offset: isize, whence: i32) -> isize {
+    fn lseek(&self, offset: isize, whence: i32) -> Result<usize, Errno> {
         const SEEK_SET: i32 = 0; // 从文件开头算起
         const SEEK_CUR: i32 = 1; // 从当前位置算起
         const SEEK_END: i32 = 2; // 从文件末尾算起
 
         let mut inner = self.inner.lock();
 
-        let current_offset = inner.offset as isize;
-
-        // 2. 根据 whence 计算新的偏移量
-        let new_offset = match whence {
-            SEEK_SET => offset,
-            SEEK_CUR => current_offset + offset,
-            SEEK_END => {
-                let file_size = self.inode().get_size() as isize;
-                file_size + offset
-            }
-            _ => return -22, // EINVAL (Invalid argument) whence 参数不合法
+        let base = match whence {
+            SEEK_SET => 0,
+            SEEK_CUR => inner.offset,
+            SEEK_END => self.inode().get_size(),
+            _ => return Err(Errno::EINVAL),
         };
-
-        // 3. 偏移量不能移动到文件头部之前（不能是负数）
-        if new_offset < 0 {
-            return -22; // EINVAL
+        let new_offset = base.checked_add_signed(offset).ok_or(Errno::EINVAL)?;
+        if new_offset > isize::MAX as usize {
+            return Err(Errno::EOVERFLOW);
         }
 
         let is_dir = (self.inode().get_stat().mode & 0o170000) == 0o040000;
@@ -381,27 +370,17 @@ impl File for OSInode {
             // Native directory cookies and the appended mount-only records
             // belong to different cursor domains.  Rewind is exact; accepting
             // other seeks would either duplicate a shadowed mount or skip it.
-            return crate::syscall::errno::Errno::EINVAL.as_isize();
+            return Err(Errno::EINVAL);
         }
 
-        // 4. 更新 inode 内部的偏移量
-        inner.offset = new_offset as usize;
+        inner.offset = new_offset;
         // Directory offsets from the lower filesystem and synthesized mount
         // records form one stream. Any seek starts a fresh snapshot; this is
         // fully reliable for SEEK_SET(0), while arbitrary seekdir-style
         // cookies remain unsupported by the current VFS interface.
         inner.dirent_overlay = None;
 
-        // 5. 成功返回新的偏移量
-        new_offset as isize
-    }
-
-    fn truncate(&self, len: usize) -> Result<(), Errno> {
-        self.inode().truncate(len)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
+        Ok(new_offset)
     }
 }
 

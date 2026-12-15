@@ -9,7 +9,6 @@ use alloc::{
     vec::Vec,
 };
 use core::{
-    any::Any,
     mem::size_of,
     ops::Deref,
 };
@@ -204,7 +203,6 @@ impl BpfMapFile {
 }
 
 impl File for BpfMapFile {
-
     fn readable(&self) -> bool { false }
     fn writable(&self) -> bool { false }
 
@@ -231,10 +229,6 @@ impl File for BpfMapFile {
             __unused: [0; 2],
         }
     }
-
-    fn getdents(&self, _buf: &mut [u8]) -> isize { -1 }
-
-    fn as_any(&self) -> &dyn Any { self }
 }
 
 pub struct BpfProgFile {
@@ -370,7 +364,6 @@ impl BpfProgFile {
 }
 
 impl File for BpfProgFile {
-
     fn readable(&self) -> bool { false }
     fn writable(&self) -> bool { false }
 
@@ -397,10 +390,6 @@ impl File for BpfProgFile {
             __unused: [0; 2],
         }
     }
-
-    fn getdents(&self, _buf: &mut [u8]) -> isize { -1 }
-
-    fn as_any(&self) -> &dyn Any { self }
 }
 
 fn read_user_bytes(mm: &MemorySet, ptr: *const u8, len: usize) -> Result<Vec<u8>, Errno> {
@@ -421,7 +410,7 @@ fn set_log_buf(mm: &MemorySet, ptr: u64, len: u32, message: &[u8]) -> Result<(),
     write_user(mm, ptr.wrapping_add(copy_len), 0u8)
 }
 
-fn install_bpf_fd(file: Arc<dyn File + Send + Sync>) -> Result<isize, Errno> {
+fn install_bpf_fd(file: Arc<dyn File>) -> Result<isize, Errno> {
     let task = current_task().unwrap();
     let files = task.inner_exclusive_access().files.clone();
     let mut files = files.exclusive_access();
@@ -431,7 +420,7 @@ fn install_bpf_fd(file: Arc<dyn File + Send + Sync>) -> Result<isize, Errno> {
 }
 
 struct BpfMapHandle {
-    file: Arc<dyn File + Send + Sync>,
+    file: Arc<dyn File>,
 }
 
 impl Deref for BpfMapHandle {
@@ -446,7 +435,7 @@ impl Deref for BpfMapHandle {
 }
 
 struct BpfProgHandle {
-    file: Arc<dyn File + Send + Sync>,
+    file: Arc<dyn File>,
 }
 
 impl Deref for BpfProgHandle {

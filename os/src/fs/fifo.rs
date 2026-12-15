@@ -4,7 +4,6 @@ use crate::mm::UserBuffer;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
-use core::any::Any;
 use lazy_static::lazy_static;
 use spin::Mutex;
 
@@ -28,11 +27,9 @@ impl File for NamedPipeDuplex {
 	fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> { self.write_end.write(buf, nonblock) }
 
 	fn get_stat(&self) -> Stat { self.read_end.get_stat() }
-	fn getdents(&self, _buf: &mut [u8]) -> isize { crate::syscall::errno::Errno::EINVAL.as_isize() }
 	fn ready_to_read(&self) -> bool { self.read_end.ready_to_read() }
 	fn ready_to_write(&self) -> bool { self.write_end.ready_to_write() }
 
-	fn as_any(&self) -> &dyn Any { self }
 }
 
 fn ensure_named_pipe(ino: u64) -> (Arc<Pipe>, Arc<Pipe>) {

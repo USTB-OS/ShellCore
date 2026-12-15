@@ -475,6 +475,17 @@ fn inode_io_regression() -> i32 {
         println!("INODE_IO_REGRESSION metadata {:?}", metadata);
         return 1;
     }
+    let seeks = [
+        syscall(62, [fd, usize::MAX, 0]),
+        syscall(62, [fd, 0, 99]),
+        syscall(62, [fd, isize::MAX as usize, 0]),
+        syscall(62, [fd, 1, 1]),
+        syscall(62, [fd, 0, 1]),
+    ];
+    if seeks != [-22, -22, isize::MAX, -75, isize::MAX] {
+        println!("INODE_IO_REGRESSION seek {:?}", seeks);
+        return 1;
+    }
     let huge = syscall6(68, [fd, invalid.as_ptr() as usize, 1, 1usize << 44, 0, 0]);
     let size = syscall(62, [fd, 0, 2]);
     let written = write(fd);
@@ -493,6 +504,12 @@ fn inode_io_regression() -> i32 {
         println!("INODE_IO_REGRESSION shm mapping");
         return 1;
     }
+    let truncated = open(path, 0o1002);
+    if truncated < 0 || syscall(62, [truncated as usize, 0, 2]) != 0 {
+        println!("INODE_IO_REGRESSION O_TRUNC");
+        return 1;
+    }
+    close(truncated as usize);
     let removed = syscall(35, [AT_FDCWD, path.as_ptr() as usize, 0]);
     if [huge, size, written, received, removed] != [-27, 0, 7, 7, 0] || &buf[..7] != invalid {
         println!(
@@ -517,6 +534,27 @@ fn inode_io_regression() -> i32 {
         return 1;
     }
     close(child_fd as usize);
+    let dir_fd = open(b"/tmp/vfs-dir-regression\0", 0);
+    let base = mmap_anonymous(0, PAGE_SIZE * 2, MAP_PRIVATE_ANONYMOUS);
+    if dir_fd < 0 || base < 0 {
+        return 1;
+    }
+    let dir_fd = dir_fd as usize;
+    // A short first window must not advance the directory cursor.
+    let ptr = base as usize + PAGE_SIZE - 4;
+    let entries = [
+        syscall(61, [dir_fd, ptr, 4]),
+        syscall(61, [dir_fd, ptr, 128]),
+        syscall(61, [dir_fd, ptr, 128]),
+        syscall(62, [dir_fd, 0, 0]),
+        syscall(61, [dir_fd, ptr, 128]),
+    ];
+    close(dir_fd);
+    syscall(SYSCALL_MUNMAP, [base as usize, PAGE_SIZE * 2, 0]);
+    if entries[1] <= 0 || entries != [-22, entries[1], 0, 0, entries[1]] {
+        println!("INODE_IO_REGRESSION getdents {:?}", entries);
+        return 1;
+    }
     let directory = [
         syscall(35, [AT_FDCWD, dir, 0x200]),
         syscall(35, [AT_FDCWD, child.as_ptr() as usize, 0]),
@@ -543,6 +581,16 @@ fn file_io_regression() -> i32 {
     let [rx, tx] = fds.map(|fd| fd as usize);
     let mut dst = [0u8; 2];
     let src = b"x".as_ptr() as usize;
+    let unsupported = [
+        syscall(62, [rx, 0, 0]),
+        syscall(61, [rx, dst.as_mut_ptr() as usize, 2]),
+        syscall(46, [tx, 0, 0]),
+        syscall(29, [rx, 0xffff, 0]),
+    ];
+    if unsupported != [-29, -20, -22, -25] {
+        println!("FILE_IO_REGRESSION pipe errors {:?}", unsupported);
+        return 1;
+    }
     let pipe_map = syscall6(SYSCALL_MMAP, [0, PAGE_SIZE, 1, 2, rx, 0]);
     let empty = read(rx, &mut dst);
     let positioned_write = syscall6(SYS_PWRITE, [tx, src, 1, 0, 0, 0]);
@@ -586,6 +634,27 @@ fn file_io_regression() -> i32 {
     close(fd);
     if counter != [-11, -22, -22, 8, -11, 8] || bytes != full {
         println!("FILE_IO_REGRESSION eventfd {:?}", counter);
+        return 1;
+    }
+
+    const UFFDIO_API: usize = 0xc018aa3f;
+    let uffd = syscall(282, [O_NONBLOCK, 0, 0]);
+    if uffd < 0 {
+        return 1;
+    }
+    let fd = uffd as usize;
+    let mut api = [0u64; 3];
+    let ptr = api.as_mut_ptr() as usize;
+    let bad_api = syscall(29, [fd, UFFDIO_API, ptr]);
+    api[0] = 0xaa;
+    let ioctls = [
+        bad_api,
+        syscall(29, [fd, UFFDIO_API, usize::MAX]),
+        syscall(29, [fd, UFFDIO_API, ptr]),
+    ];
+    close(fd);
+    if ioctls != [-22, -14, 0] || api[2] != 9 {
+        println!("FILE_IO_REGRESSION ioctl {:?} {:?}", ioctls, api);
         return 1;
     }
 

@@ -831,7 +831,7 @@ fn ppoll_collect_ready(
     let fd_table = files.exclusive_access().fds.clone();
 
     let mut ready_count = 0;
-    let mut wait_sources: Vec<(Arc<dyn File + Send + Sync>, u32)> = Vec::new();
+    let mut wait_sources: Vec<(Arc<dyn File>, u32)> = Vec::new();
 
     for index in 0..nfds {
         let Some(pollfd_ptr) = pollfd_user_ptr(ufds_ptr, index) else {

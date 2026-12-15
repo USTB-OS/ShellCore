@@ -77,7 +77,7 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
     };
     let mapped_addr = match mm.mmap(attach_addr, shm_size, prot, mmap_flags, Some(mapping), 0) {
         Ok(addr) => addr,
-        Err(e) => return e,
+        Err(e) => return e.as_isize(),
     };
 
     // 记录映射关系，供 shmdt 查找

@@ -457,8 +457,8 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
         }
         _ => {
             // 委托给文件自己的 ioctl（如 userfaultfd）
-            let file = fd_table[fd].file.as_ref().unwrap();
             file.ioctl(request as u32, argp, &mm)
+                .map_or_else(|err| err.as_isize(), |n| n as isize)
         }
     }
 }

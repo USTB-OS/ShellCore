@@ -74,27 +74,18 @@ pub fn sys_getdents(fd: usize, dirp: *mut u8, count: usize) -> isize {
                     };
                 };
 
-                let n = file.getdents(&mut chunk[..request_len]);
-                // A first record can begin near the end of a user page. All
-                // directory VFS implementations leave their cursor unchanged
-                // when returning EINVAL for an empty output buffer, so grow
-                // just enough to include the next page and retry.
-                if n == EINVAL.as_isize() && first_window && request_len < max_request_len {
-                    let next_request_len =
-                        core::cmp::min(max_request_len, request_len.saturating_add(PAGE_SIZE));
-                    if next_request_len > request_len {
-                        request_len = next_request_len;
+                let n = match file.getdents(&mut chunk[..request_len]) {
+                    Ok(0) => break 'enumerate,
+                    Ok(n) => n,
+                    // The first record may straddle a page boundary. EINVAL
+                    // leaves the cursor unchanged, so retry with another page.
+                    Err(EINVAL) if first_window && request_len < max_request_len => {
+                        request_len = core::cmp::min(max_request_len, request_len + PAGE_SIZE);
                         continue;
                     }
-                }
-
-                if n <= 0 {
-                    if total == 0 {
-                        return n;
-                    }
-                    break 'enumerate;
-                }
-                let n = n as usize;
+                    Err(err) if total == 0 => return err.as_isize(),
+                    Err(_) => break 'enumerate,
+                };
                 if n > request_len {
                     // A VFS implementation must not return more than its input
                     // buffer.  Returning such a length would expose uninitialised

@@ -413,13 +413,4 @@ impl File for StandardNetlinkSocket {
             __unused: [0; 2],
         }
     }
-
-    fn getdents(&self, _buf: &mut [u8]) -> isize {
-        // Socket 不是目录，返回 -1 代表无法进行目录项遍历
-        -1
-    }
-    fn as_any(&self) -> &dyn core::any::Any {
-        self
-    }
-
 }

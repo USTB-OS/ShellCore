@@ -100,7 +100,7 @@ pub fn sys_mmap(start: usize, len: usize, port: i32, flags: i32, fd: i32, off: u
     };
     let ret = match mm.mmap(start, len, mmap_prot, mmap_flags, backing, off) {
         Ok(addr) => addr,
-        Err(errno) => return errno,
+        Err(errno) => return errno.as_isize(),
     };
 
     debug!("[kernel] sys_mmap: mapped addr=0x{:x} for start=0x{:x}, len=0x{:x}, prot={:?}, flags={:?}", ret, start, len, mmap_prot, mmap_flags);

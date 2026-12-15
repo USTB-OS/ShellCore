@@ -42,7 +42,7 @@ use crate::auth::{FileMode, PermStat};
 use crate::sync::{MPSafeCell, WaitQueue};
 
 /// trait File for all file types
-pub trait File: Send + Sync {
+pub trait File: Send + Sync + Any {
     /// 打开方式是否允许读，与当前有无数据无关。
     fn readable(&self) -> bool;
     /// 打开方式是否允许写，与当前有无缓冲空间无关。
@@ -66,19 +66,13 @@ pub trait File: Send + Sync {
     /// 单次读取元数据快照，权限从 Stat::permissions 派生。
     fn get_stat(&self) -> Stat;
     /// 获取目录下的所有目录项
-    fn getdents(&self, _buf: &mut [u8]) -> isize;
+    fn getdents(&self, _buf: &mut [u8]) -> Result<usize, Errno> {
+        Err(Errno::ENOTDIR)
+    }
     /// 获取文件的 Dentry
     fn get_dentry(&self) -> Option<Arc<Dentry>> { None }
-    fn lseek(&self, _offset: isize, _whence: i32) -> isize {
-        Errno::ESPIPE.as_isize()
-    }
-    /// 获取文件的打开标志（如 O_NONBLOCK 等）
-    fn get_flags(&self) -> OpenFlags {
-        OpenFlags::empty() 
-    }
-    /// 设置文件的打开标志
-    fn set_flags(&self, _flags: OpenFlags) -> bool {
-        false // 默认不支持修改
+    fn lseek(&self, _offset: isize, _whence: i32) -> Result<usize, Errno> {
+        Err(Errno::ESPIPE)
     }
     /// 主要供管道使用，是否可以读取数据
     fn ready_to_read(&self) -> bool {
@@ -100,15 +94,20 @@ pub trait File: Send + Sync {
     fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
         alloc::vec::Vec::new()
     }
-    fn as_any(&self) -> &dyn Any {
-        unimplemented!("as_any not implemented for this file type")
-    }
-    fn truncate(&self, _len: usize) -> Result<(), Errno> {
-        Err(Errno::EINVAL)
-    }
     /// ioctl 设备控制，默认返回 ENOTTY（不支持的 ioctl 请求）
-    fn ioctl(&self, _request: u32, _argp: usize, _mm: &crate::mm::MemorySet) -> isize {
-        Errno::ENOTTY.as_isize()
+    fn ioctl(
+        &self,
+        _request: u32,
+        _argp: usize,
+        _mm: &crate::mm::MemorySet,
+    ) -> Result<usize, Errno> {
+        Err(Errno::ENOTTY)
+    }
+}
+
+impl dyn File {
+    pub(crate) fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -309,39 +308,3 @@ pub fn stat_to_statx(stat: Stat) -> Statx {
         __spare2: [0; 14],
     }
 }
-
-/*
-pub struct DummySocket;
-
-// 严格遵循你提供的 File Trait 签名
-impl File for DummySocket {
-    fn readable(&self) -> bool { true }
-    fn writable(&self) -> bool { true }
-
-    // 核心：返回包含 Socket 标志 (S_IFSOCK = 0o140000) 的状态
-    fn get_stat(&self) -> Stat {
-        Stat {
-            dev: 0, ino: 9999, 
-            mode: 0o140777, // S_IFSOCK 标志，告诉测试框架我是个 Socket
-            nlink: 1, 
-            uid: 0, gid: 0, 
-            rdev: 0, __pad: 0, 
-            size: 0, blksize: 512, __pad2: 0, blocks: 0,
-            atime_sec: 0, atime_nsec: 0,
-            mtime_sec: 0, mtime_nsec: 0,
-            ctime_sec: 0, ctime_nsec: 0,
-            __unused: [0; 2], // 严格对应你定义的 [u32; 1]
-        }
-    }
-
-    // 你定义的 File Trait 要求实现 getdents
-    fn getdents(&self, _buf: &mut [u8]) -> isize { 
-        -1 // 非目录返回 -1
-    }
-
-    // 可选：实现 get_dentry（你的 trait 里有默认实现返回 None，这里显式写明也可以）
-    fn get_dentry(&self) -> Option<Arc<Dentry>> { 
-        None 
-    }
-}
-     */

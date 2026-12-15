@@ -9,7 +9,6 @@ use crate::process::{
 };
 use crate::sync::WaitQueue;
 use crate::syscall::errno::Errno;
-use core::any::Any;
 use spin::Mutex;
 
 /// IPC pipe
@@ -219,7 +218,6 @@ pub fn make_pipe() -> (Arc<Pipe>, Arc<Pipe>) {
 }
 
 impl File for Pipe {
-
     fn readable(&self) -> bool {
         self.readable
     }
@@ -347,12 +345,4 @@ impl File for Pipe {
             ..Default::default()
         }
     }
-
-    
-    fn getdents(&self, _buf: &mut [u8]) -> isize {
-        trace!("Pipe: getdents called on a pipe, returning -1");
-        -1
-    }
-
-    fn as_any(&self) -> &dyn Any { self }
 }

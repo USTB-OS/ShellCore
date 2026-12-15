@@ -106,7 +106,7 @@ pub fn sys_openat(dirfd: isize, path: *const u8, flags: u32, mode: u32) -> isize
     }
 
     if inode_type == 0o100000 && writable && open_flags.contains(OpenFlags::TRUNC) {
-        if let Err(err) = inode.truncate(0) {
+        if let Err(err) = inode.inode().truncate(0) {
             return err.as_isize();
         }
     }

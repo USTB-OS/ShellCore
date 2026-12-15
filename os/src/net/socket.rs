@@ -1,6 +1,5 @@
 // os/src/net/socket.rs
 use crate::syscall::errno::Errno;
-use crate::fs::OpenFlags;
 use crate::fs::{File, Stat}; // 引入 File trait 和 Stat
 use crate::mm::UserBuffer; // 引入 UserBuffer
 use crate::net::vec;
@@ -14,7 +13,6 @@ use crate::AtomicBool;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::any::Any;
 use lazy_static::lazy_static;
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::raw::{
@@ -204,7 +202,6 @@ impl Drop for TcpSocket {
     }
 }
 impl File for TcpSocket {
-
     fn readable(&self) -> bool {
         true
     }
@@ -436,14 +433,6 @@ impl File for TcpSocket {
             __unused: [0; 2],
         }
     }
-
-    fn getdents(&self, _buf: &mut [u8]) -> isize {
-        -1
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
 }
 
 lazy_static! {
@@ -457,7 +446,6 @@ pub struct UdpSocket {
     pub local_port: Mutex<Option<u16>>,
     pub read_waiters: Arc<crate::sync::MPSafeCell<crate::sync::WaitQueue>>,
     pub write_waiters: Arc<crate::sync::MPSafeCell<crate::sync::WaitQueue>>,
-    pub flags: Mutex<OpenFlags>,
     pub recv_timeout: spin::Mutex<Option<core::time::Duration>>,
 }
 impl Drop for UdpSocket {
@@ -496,7 +484,6 @@ impl UdpSocket {
             local_port: Mutex::new(None),
             read_waiters: rx_waiters,
             write_waiters: tx_waiters,
-            flags: spin::Mutex::new(crate::fs::OpenFlags::empty()),
             recv_timeout: spin::Mutex::new(None),
         }
     }
@@ -574,14 +561,6 @@ impl UdpSocket {
 }
 // 实现 File trait，使其能放进系统的 fd_table 中
 impl File for UdpSocket {
-    fn get_flags(&self) -> OpenFlags {
-        *self.flags.lock()
-    }
-
-    fn set_flags(&self, flags: OpenFlags) -> bool {
-        *self.flags.lock() = flags;
-        true
-    }
     fn readable(&self) -> bool {
         true
     }
@@ -750,15 +729,6 @@ impl File for UdpSocket {
             __unused: [0; 2],
         }
     }
-
-    fn getdents(&self, _buf: &mut [u8]) -> isize {
-        -1
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1003,15 +973,6 @@ impl File for UnixSocket {
             __unused: [0; 2],
         }
     }
-
-    fn getdents(&self, _buf: &mut [u8]) -> isize {
-        -1
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
 }
 pub struct RawSocket {
     pub handle: SocketHandle,
@@ -1138,7 +1099,6 @@ impl RawSocket {
 }
 
 impl File for RawSocket {
-
     fn readable(&self) -> bool {
         true
     }
@@ -1275,12 +1235,5 @@ impl File for RawSocket {
             ctime_nsec: 0,
             __unused: [0; 2],
         }
-    }
-
-    fn getdents(&self, _buf: &mut [u8]) -> isize {
-        -1
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }

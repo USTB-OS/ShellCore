@@ -7,7 +7,6 @@ use crate::task::suspend_current_and_run_next;
 use lazy_static::*;
 use crate::sync::{MPSafeCell, WaitQueue};
 use alloc::sync::Arc;
-use core::any::Any;
 
 lazy_static! {
     static ref STDIN_BUFFERED_CHAR: MPSafeCell<Option<u8>> = MPSafeCell::new(None);
@@ -21,7 +20,6 @@ pub struct Stdout;
 /// stderr file for putting chars to console
 pub struct Stderr;
 impl File for Stdin {
-
     fn readable(&self) -> bool {
         true
     }
@@ -95,18 +93,9 @@ impl File for Stdin {
             ..Default::default()
         }
     }
-
-    
-    fn getdents(&self, _buf: &mut [u8]) -> isize {
-        trace!("Stdin: getdents called on stdin, returning -1");
-        -1
-    }
-
-    fn as_any(&self) -> &dyn Any { self }
 }
 
 impl File for Stdout {
-
     fn readable(&self) -> bool {
         false
     }
@@ -137,15 +126,9 @@ impl File for Stdout {
             ..Default::default()
         }
     }
-        fn getdents(&self, _buf: &mut [u8]) -> isize {
-        trace!("Stdout: getdents called on stdout, returning -1");
-        -1
-    }
-    fn as_any(&self) -> &dyn Any { self }
 }
 
 impl File for Stderr {
-
     fn readable(&self) -> bool {
         false
     }
@@ -173,9 +156,4 @@ impl File for Stderr {
             ..Default::default()
         }
     }
-        fn getdents(&self, _buf: &mut [u8]) -> isize {
-        trace!("Stderr: getdents called on stderr, returning -1");
-        -1
-    }
-    fn as_any(&self) -> &dyn Any { self }
 }

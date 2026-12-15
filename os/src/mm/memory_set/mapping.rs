@@ -171,7 +171,7 @@ impl MemorySet {
         mmap_flags: mmap::MMapFlags,
         file_inner: Option<FileMapping>,
         offset: usize,
-    ) -> Result<usize, isize> {
+    ) -> Result<usize, Errno> {
         // 最少分配一页，似乎没必要，暂时注释
         // let length = (length + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
         // 字节偏移转页偏移
@@ -205,14 +205,14 @@ impl MemorySet {
         let file_opt = if is_anonymous {
             None
         } else {
-            Some(file_inner.ok_or_else(|| Errno::EBADF.as_isize())?)
+            Some(file_inner.ok_or(Errno::EBADF)?)
         };
 
         // 地址选择与插入在同一次 areas 写锁内完成。
         let mut areas = self.layout.write();
         let mut released_frames = Vec::new();
         let mut needs_tlb_flush = false;
-        let find_free_area = || -> Result<usize, isize> {
+        let find_free_area = || -> Result<usize, Errno> {
             match areas.find_free_area(length) {
                 Some(new_addr) => Ok(new_addr),
                 None => {
@@ -220,7 +220,7 @@ impl MemorySet {
                         "mmap failed: no suitable free area found for length {:#x}",
                         length
                     );
-                    Err(Errno::EEXIST.as_isize())
+                    Err(Errno::EEXIST)
                 }
             }
         };
@@ -232,7 +232,7 @@ impl MemorySet {
                     released_frames = self.munmap_locked(&mut areas, addr, length);
                     needs_tlb_flush = true;
                 } else {
-                    return Err(Errno::EEXIST.as_isize());
+                    return Err(Errno::EEXIST);
                 }
             }
             addr
@@ -470,14 +470,16 @@ impl MemorySet {
         }
 
         // 沿用文件、共享映射和部分 VMA 的复制回退路径。
-        let new = self.mmap(
-            0,
-            new_len,
-            mmap::MMapProt::PROT_READ | mmap::MMapProt::PROT_WRITE,
-            mmap::MMapFlags::MAP_PRIVATE | mmap::MMapFlags::MAP_ANONYMOUS,
-            None,
-            0,
-        )?;
+        let new = self
+            .mmap(
+                0,
+                new_len,
+                mmap::MMapProt::PROT_READ | mmap::MMapProt::PROT_WRITE,
+                mmap::MMapFlags::MAP_PRIVATE | mmap::MMapFlags::MAP_ANONYMOUS,
+                None,
+                0,
+            )
+            .map_err(|err| err.as_isize())?;
         let copied =
             crate::mm::pin_user_readable(self, old as *const u8, old_len).and_then(|src| {
                 let dst = crate::mm::pin_user_writable(self, new as *mut u8, old_len)?;

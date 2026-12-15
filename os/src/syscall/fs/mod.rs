@@ -243,7 +243,7 @@ pub struct IoVec {
 /// POSIX 记录锁：fcntl(F_GETLK/F_SETLK/F_SETLKW)。
 /// 锁表挂在 Dentry 上，同一文件的所有 fd/进程共享；
 /// 按 Linux 语义：同进程锁互不冲突，设置时替换同进程重叠区间。
-fn posix_file_lock(file: &Arc<dyn File + Send + Sync>, cmd: usize, arg: usize) -> isize {
+fn posix_file_lock(file: &Arc<dyn File>, cmd: usize, arg: usize) -> isize {
     use crate::fs::{file_locks_conflict, lock_ranges_overlap, FileLock};
 
     let mm = current_user_mm();

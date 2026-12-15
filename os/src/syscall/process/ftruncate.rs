@@ -16,5 +16,11 @@ pub fn sys_ftruncate(fd: usize, len: usize) -> isize {
     if !file.writable() {
         return EBADF.as_isize();
     }
-    file.truncate(len).map_or_else(|err| err.as_isize(), |_| 0)
+    let Some(dentry) = file.get_dentry() else {
+        return EINVAL.as_isize();
+    };
+    dentry
+        .inode
+        .truncate(len)
+        .map_or_else(|err| err.as_isize(), |_| 0)
 }

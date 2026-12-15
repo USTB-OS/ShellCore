@@ -13,18 +13,23 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
     const SHM_RDONLY: i32 = 0o10000;
     const SHM_RND: i32 = 0o20000;
 
-    info!("kernel:pid[{}] sys_shmat: shmid={}, addr={:#x}, flg={:#o}",
-        current_task().unwrap().getpid(), shmid, shmaddr, shmflg);
+    info!(
+        "kernel:pid[{}] sys_shmat: shmid={}, addr={:#x}, flg={:#o}",
+        current_task().unwrap().getpid(),
+        shmid,
+        shmaddr,
+        shmflg
+    );
 
     // 获取共享内存段
     let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.lock();
-    let shm = match ns_lckd.shm_manager().get_shm(shmid as u32) {
+    let mut ns_lckd = ns.segments();
+    let shm = match ns_lckd.get_shm(shmid as u32) {
         Some(s) => s,
         None => return EINVAL.as_isize(),
     };
 
-    let shm_size = shm.get_size();
+    drop(ns_lckd);
     let shm_perm = shm.get_perm();
 
     // 权限检查
@@ -40,7 +45,7 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
         shm_perm.uid,
         shm_perm.gid,
     );
-    perm_stat.current_perm_set();
+
     if !perm_stat.can_read(uid, gid) {
         return EACCES.as_isize();
     }
@@ -68,23 +73,13 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
     } else {
         mmap::MMapProt::PROT_READ | mmap::MMapProt::PROT_WRITE
     };
-    let mmap_flags = mmap::MMapFlags::MAP_SHARED;
-
-    let mapping = shm.mapping(!is_readonly);
-
-    let Some(mm) = crate::process::try_current_user_mm() else {
-        return EINVAL.as_isize();
-    };
-    let mapped_addr = match mm.mmap(attach_addr, shm_size, prot, mmap_flags, Some(mapping), 0) {
-        Ok(addr) => addr,
-        Err(e) => return e.as_isize(),
-    };
-
-    // 记录映射关系，供 shmdt 查找
-    ns_lckd.shm_manager().record_attach(shmid as u32, mapped_addr);
-    // 更新附加计数
-    shm.inc_nattch();
-    shm.set_lpid(current_task().unwrap().getpid());
-
-    mapped_addr as isize
+    let mm = current_user_mm();
+    let result = mm.attach_shared(attach_addr, prot, shm.mapping(!is_readonly), shm.attach());
+    match result {
+        Ok(addr) => {
+            shm.set_lpid(current_task().unwrap().getpid());
+            addr as isize
+        }
+        Err(e) => e.as_isize(),
+    }
 }

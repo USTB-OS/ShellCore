@@ -10,15 +10,16 @@ pub fn sys_shmctl(shmid: u32, cmd: usize, buf: usize) -> isize {
         (cred.euid(), cred.egid())
     };
     let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.lock();
+    let mut ns_lckd = ns.segments();
 
-    let shm = match ns_lckd.shm_manager().get_shm(shmid) {
+    let shm = match ns_lckd.get_shm(shmid) {
         Some(s) => s,
         None => return EINVAL.as_isize(),
     };
 
     match cmd {
         IPC_STAT => {
+            drop(ns_lckd);
             if !ipc_read_check(&shm.get_perm(), uid, gid) {
                 return EACCES.as_isize();
             }
@@ -29,12 +30,12 @@ pub fn sys_shmctl(shmid: u32, cmd: usize, buf: usize) -> isize {
             0
         }
         IPC_SET => {
+            drop(ns_lckd);
             let ds: ShmidDs = match read_user(&mm, buf as *const ShmidDs) {
                 Ok(d) => d,
                 Err(_) => return EFAULT.as_isize(),
             };
-            if !ipc_owner_check(&shm.get_perm(), uid)
-                && !ipc_write_check(&shm.get_perm(), uid, gid)
+            if !ipc_owner_check(&shm.get_perm(), uid) && !ipc_write_check(&shm.get_perm(), uid, gid)
             {
                 return EACCES.as_isize();
             }
@@ -46,7 +47,7 @@ pub fn sys_shmctl(shmid: u32, cmd: usize, buf: usize) -> isize {
             if !ipc_owner_check(&shm.get_perm(), uid) {
                 return EPERM.as_isize();
             }
-            ns_lckd.shm_manager().remove_shm(shmid);
+            ns_lckd.remove_shm(shmid);
             0
         }
         _ => EINVAL.as_isize(),

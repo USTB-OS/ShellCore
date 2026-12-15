@@ -148,3 +148,11 @@ impl super::TaskLifecycle {
         self.comm[..n].copy_from_slice(&name.as_bytes()[..n]);
     }
 }
+
+impl TaskStruct {
+    pub(crate) fn unshare_ipc(&self) {
+        let proxy = Arc::new(NsProxy::new(crate::ipc::namespace::IPCNamespace::new()));
+        let old = core::mem::replace(&mut self.inner_exclusive_access().resources.nsproxy, proxy);
+        drop(old);
+    }
+}

@@ -1,21 +1,22 @@
-//! System V IPC 消息队列 
+//! System V IPC 消息队列
 
 use super::IpcPerm;
 use crate::{
+    errno::{Errno, Errno::*},
     id_allocator::RecycleAllocator,
-    syscall::errno::Errno::*,
 };
 
 use alloc::collections::vec_deque::VecDeque;
-use alloc::sync::{Arc};
-use alloc::vec::Vec;
 use alloc::collections::BTreeMap;
-use spin::mutex::Mutex;
-use lazy_static::lazy_static;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use bitflags::bitflags;
+use lazy_static::lazy_static;
+use spin::mutex::Mutex;
 
 // 最大消息队列数量
 pub const MSG_Q_MAX: usize = 4096;
+pub const MSG_MAX_BYTES: usize = 8192;
 
 bitflags! {
     pub struct MsgFlags: usize {
@@ -43,11 +44,10 @@ pub const IPC_RMID: usize = 0;
 pub const IPC_SET: usize = 1;
 pub const IPC_STAT: usize = 2;
 
-
 pub struct MsgManager {
     id_allocator: RecycleAllocator,
     // id->队列
-    queues: BTreeMap<u32, Arc<Mutex<MsgQueue>>>,
+    queues: BTreeMap<u32, Arc<Channel>>,
     // key->id
     key_to_id: BTreeMap<u32, u32>,
 }
@@ -62,7 +62,14 @@ impl MsgManager {
     }
 
     /// 根据 key 和 flags 获取或创建队列
-    pub fn msgget(&mut self, key: u32, flags: MsgGetFlags, mode: u16, uid: u32, gid: u32) -> isize {
+    pub fn msgget(
+        &mut self,
+        key: u32,
+        flags: MsgGetFlags,
+        mode: u16,
+        uid: u32,
+        gid: u32,
+    ) -> Result<u32, Errno> {
         // key = 0 直接创建
         if key == 0 {
             return self.create_queue(key, mode, uid, gid);
@@ -71,10 +78,10 @@ impl MsgManager {
         // 尝试查找
         if let Some(&id) = self.key_to_id.get(&key) {
             if flags.contains(MsgGetFlags::IPC_CREAT) && flags.contains(MsgGetFlags::IPC_EXCL) {
-                return EEXIST.as_isize();
+                return Err(EEXIST);
             }
             // 权限检查在上层 syscall 中处理
-            return id as isize;
+            return Ok(id);
         }
 
         // 不存在且指定 IPC_CREAT，创建
@@ -82,14 +89,15 @@ impl MsgManager {
             return self.create_queue(key, mode, uid, gid);
         }
 
-        ENOENT.as_isize()
+        Err(ENOENT)
     }
 
-    fn create_queue(&mut self, key: u32, mode: u16, uid: u32, gid: u32) -> isize {
+    fn create_queue(&mut self, key: u32, mode: u16, uid: u32, gid: u32) -> Result<u32, Errno> {
         let id = self.id_allocator.alloc();
         // 溢出检查
         if id > MSG_Q_MAX {
-            return ENOMEM.as_isize();
+            self.id_allocator.dealloc(id);
+            return Err(ENOMEM);
         }
         let mut queue = MsgQueue::new();
         // 设置权限信息
@@ -107,19 +115,28 @@ impl MsgManager {
         queue.msqds.msg_ctime = crate::timer::current_wallclock_sec();
         let qid = id as u32;
         self.key_to_id.insert(key, qid);
-        self.queues.insert(qid, Arc::new(Mutex::new(queue)));
-        id as isize
+        self.queues.insert(
+            qid,
+            Arc::new(Channel {
+                state: Mutex::new(queue),
+                wait: Mutex::new(crate::sync::WaitQueue::new()),
+            }),
+        );
+        Ok(qid)
     }
     /// 根据id查询队列，获得其arc克隆
-    pub fn get_queue(&self, id: u32) -> Option<Arc<Mutex<MsgQueue>>> {
+    pub fn get_queue(&self, id: u32) -> Option<Arc<Channel>> {
         self.queues.get(&id).cloned()
     }
     /// 按id移除队列
     pub fn remove_queue(&mut self, id: u32) {
         let queues = &mut self.queues;
         if let Some(queue) = queues.get(&id) {
-            let q = queue.lock();
+            let mut q = queue.state.lock();
+            q.removed = true;
             let key = q.msqds.msg_perm.key as u32;
+            drop(q);
+            crate::process::wake_up_all(&queue.wait);
             self.key_to_id.remove(&key);
             self.id_allocator.dealloc(id as usize);
         }
@@ -131,15 +148,15 @@ impl MsgManager {
 #[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone)]
 #[repr(C)]
 pub struct MsqidDs {
-    pub msg_perm: IpcPerm,     // 所有权和权限信息
-    pub msg_stime: usize,      // 上次执行 msgsnd() 的时间
-    pub msg_rtime: usize,      // 上次执行 msgrcv() 的时间
-    pub msg_ctime: usize,      // 最后一次改变的时间（msgctl修改或创建）
-    pub msg_cbytes: usize,     // 当前队列中所有消息的字节数总和
-    pub msg_qnum: usize,       // 当前队列中的消息总数
-    pub msg_qbytes: usize,     // 队列允许的最大字节数
-    pub msg_lspid: i32,        // 最后一个调用 msgsnd() 的进程 PID
-    pub msg_lrpid: i32,        // 最后一个调用 msgrcv() 的进程 PID
+    pub msg_perm: IpcPerm, // 所有权和权限信息
+    pub msg_stime: usize,  // 上次执行 msgsnd() 的时间
+    pub msg_rtime: usize,  // 上次执行 msgrcv() 的时间
+    pub msg_ctime: usize,  // 最后一次改变的时间（msgctl修改或创建）
+    pub msg_cbytes: usize, // 当前队列中所有消息的字节数总和
+    pub msg_qnum: usize,   // 当前队列中的消息总数
+    pub msg_qbytes: usize, // 队列允许的最大字节数
+    pub msg_lspid: i32,    // 最后一个调用 msgsnd() 的进程 PID
+    pub msg_lrpid: i32,    // 最后一个调用 msgrcv() 的进程 PID
     pub __unused4: usize,
     pub __unused5: usize,
 }
@@ -164,6 +181,7 @@ impl Default for MsqidDs {
 
 pub struct MsgQueue {
     msqds: MsqidDs,
+    removed: bool,
     msgs: VecDeque<Msg>,
 }
 
@@ -171,6 +189,7 @@ impl MsgQueue {
     pub fn new() -> Self {
         Self {
             msqds: MsqidDs::default(),
+            removed: false,
             msgs: VecDeque::new(),
         }
     }
@@ -188,31 +207,6 @@ impl MsgQueue {
             self.msqds.msg_rtime = time_now;
             self.msqds.msg_lrpid = pid as i32;
         }
-    }
-
-    /// 将消息追加到队列，超出 msg_qbytes 限制时返回 EAGAIN
-    pub fn add(&mut self, msg: Msg, pid: usize) -> Result<(), isize> {
-        let size = msg.get_size();
-        // 检查队列字节数上限
-        if self.msqds.msg_cbytes + size > self.msqds.msg_qbytes {
-            return Err(EAGAIN.as_isize());
-        }
-        self.msgs.push_back(msg);
-        self.update_msqds(true, pid);
-        Ok(())
-    }
-
-    // 从队列头部取出消息
-    pub fn pop(&mut self, pid: usize) -> Option<Msg> {
-        let msg = self.msgs.pop_front();
-        if msg.is_some() {
-            self.update_msqds(false, pid);
-        }
-        msg
-    }
-
-    pub fn len(&self) -> usize {
-        self.msgs.len()
     }
 
     /// 获取 msqid_ds 快照
@@ -237,18 +231,24 @@ impl MsgQueue {
     /// <0  表示取类型值最小，且类型值小于等于 |msgtyp| 的消息.
     ///
     /// 若消息过长且未设置 MSG_NOERROR 则返回 E2BIG。
-    pub fn get(&mut self, msgtyp: isize, msgsz: usize, msgflg: MsgFlags, pid: usize) -> Result<Msg, isize> {
+    pub fn get(
+        &mut self,
+        msgtyp: isize,
+        msgsz: usize,
+        msgflg: MsgFlags,
+        pid: usize,
+    ) -> Result<Msg, Errno> {
         // MSG_COPY 暂不支持
         if msgflg.contains(MsgFlags::MSG_COPY) {
-            return Err(EINVAL.as_isize());
+            return Err(EINVAL);
         }
 
         // 查询
-        let idx = self.find_msg(msgtyp, msgflg).ok_or(ENOMSG.as_isize())?;
+        let idx = self.find_msg(msgtyp, msgflg).ok_or(ENOMSG)?;
 
         // 消息过长且未设置 MSG_NOERROR
         if self.msgs[idx].mtext.len() > msgsz && !msgflg.contains(MsgFlags::MSG_NOERROR) {
-            return Err(E2BIG.as_isize());
+            return Err(E2BIG);
         }
 
         // 取出消息
@@ -281,13 +281,15 @@ impl MsgQueue {
             }
         } else {
             // msgtyp < 0
-            let limit = (-msgtyp) as usize;
+            let limit = msgtyp.unsigned_abs();
             let mut best: Option<(usize, usize)> = None;
             for (i, msg) in self.msgs.iter().enumerate() {
                 if msg.mtype <= limit {
                     match best {
                         None => best = Some((i, msg.mtype)),
-                        Some((_, best_type)) if msg.mtype < best_type => best = Some((i, msg.mtype)),
+                        Some((_, best_type)) if msg.mtype < best_type => {
+                            best = Some((i, msg.mtype))
+                        }
                         _ => {}
                     }
                 }
@@ -299,19 +301,92 @@ impl MsgQueue {
 
 #[derive(Debug, Clone)]
 pub struct Msg {
-    // TODO
     pub mtype: usize,
     pub mtext: Vec<u8>,
 }
 
 impl Msg {
     pub fn new(mtype: usize, mtext: Vec<u8>) -> Self {
-        Self {
-            mtype,
-            mtext
-        }
+        Self { mtype, mtext }
     }
     pub fn get_size(&self) -> usize {
         self.mtext.len()
+    }
+}
+
+/// The namespace protects ID lookup only. Queue contents have a separate
+/// lock which is released before blocking, waking or touching user memory.
+pub struct Channel {
+    pub(crate) state: Mutex<MsgQueue>,
+    wait: Mutex<crate::sync::WaitQueue>,
+}
+impl Channel {
+    pub(crate) fn changed(&self) {
+        crate::process::wake_up_all(&self.wait);
+    }
+    fn until(
+        &self,
+        ready: impl Fn(&MsgQueue) -> bool,
+        nowait: bool,
+        err: Errno,
+    ) -> Result<spin::MutexGuard<'_, MsgQueue>, Errno> {
+        loop {
+            let q = self.state.lock();
+            if q.removed {
+                return Err(EIDRM);
+            }
+            if ready(&q) {
+                return Ok(q);
+            }
+            drop(q);
+            if nowait {
+                return Err(err);
+            }
+            if crate::process::check_pending_signal() {
+                return Err(EINTR);
+            }
+            crate::process::block_current_and_run_next_if(&self.wait, || {
+                let q = self.state.lock();
+                !q.removed && !ready(&q) && !crate::process::check_pending_signal()
+            });
+            self.wait
+                .lock()
+                .remove_by_tid(crate::process::current_tid());
+        }
+    }
+    pub(crate) fn send(&self, msg: Msg, flags: MsgFlags, pid: usize) -> Result<(), Errno> {
+        let mut q = self.until(
+            |q| {
+                q.msgs.len() < q.msqds.msg_qbytes
+                    && msg.get_size() <= q.msqds.msg_qbytes.saturating_sub(q.msqds.msg_cbytes)
+            },
+            flags.contains(MsgFlags::IPC_NOWAIT),
+            EAGAIN,
+        )?;
+        q.msgs.push_back(msg);
+        q.update_msqds(true, pid);
+        drop(q);
+        self.changed();
+        Ok(())
+    }
+    pub(crate) fn receive(
+        &self,
+        kind: isize,
+        size: usize,
+        flags: MsgFlags,
+        pid: usize,
+    ) -> Result<Msg, Errno> {
+        if flags.contains(MsgFlags::MSG_COPY) {
+            return Err(EINVAL);
+        }
+        let mut q = self.until(
+            |q| q.find_msg(kind, flags).is_some(),
+            flags.contains(MsgFlags::IPC_NOWAIT),
+            ENOMSG,
+        )?;
+        let msg = q.get(kind, size, flags, pid)?;
+        drop(q);
+        self.changed();
+        Ok(msg)
     }
 }

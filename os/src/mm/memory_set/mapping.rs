@@ -172,6 +172,81 @@ impl MemorySet {
         file_inner: Option<FileMapping>,
         offset: usize,
     ) -> Result<usize, Errno> {
+        self.map_region(addr, length, prot, mmap_flags, file_inner, offset, None)
+    }
+
+    pub(crate) fn attach_shared(
+        &self,
+        addr: usize,
+        prot: mmap::MMapProt,
+        file: FileMapping,
+        lease: Arc<dyn crate::mm::MappingLease>,
+    ) -> Result<usize, Errno> {
+        let size = file.size();
+        if size == 0
+            || addr
+                .checked_add(size)
+                .is_none_or(|end| end > USER_APP_MAX_SIZE)
+        {
+            return Err(Errno::EINVAL);
+        }
+        self.map_region(
+            addr,
+            size,
+            prot,
+            mmap::MMapFlags::MAP_SHARED,
+            Some(file),
+            0,
+            Some(lease),
+        )
+    }
+
+    /// Unmap only surviving fragments of the same attachment. A MAP_FIXED
+    /// replacement in a hole must survive detachment.
+    pub(crate) fn detach_shared(&self, addr: usize) -> Result<(), Errno> {
+        let mut layout = self.layout.write();
+        let mut parts = Vec::new();
+        let mut selected = None;
+        for entry in layout.regions.values() {
+            let area = entry.read();
+            let Some((base, token)) = &area.attachment else {
+                continue;
+            };
+            if *base != addr {
+                continue;
+            }
+            let owner = selected.get_or_insert_with(|| token.clone());
+            if !Arc::ptr_eq(owner, token) {
+                continue;
+            }
+            let start: VirtAddr = area.vpn_range.get_start().into();
+            let end: VirtAddr = area.vpn_range.get_end().into();
+            parts.push((start.0, end.0 - start.0));
+        }
+        if parts.is_empty() {
+            return Err(Errno::EINVAL);
+        }
+        let mut frames = Vec::new();
+        for (start, len) in parts {
+            frames.extend(self.munmap_locked(&mut layout, start, len));
+        }
+        let guard = layout.downgrade();
+        self.flush_tlb_targets();
+        drop(guard);
+        drop(frames);
+        Ok(())
+    }
+
+    fn map_region(
+        &self,
+        addr: usize,
+        length: usize,
+        prot: mmap::MMapProt,
+        mmap_flags: mmap::MMapFlags,
+        file_inner: Option<FileMapping>,
+        offset: usize,
+        lease: Option<Arc<dyn crate::mm::MappingLease>>,
+    ) -> Result<usize, Errno> {
         // 最少分配一页，似乎没必要，暂时注释
         // let length = (length + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
         // 字节偏移转页偏移
@@ -251,6 +326,7 @@ impl MemorySet {
             permission,
             PageSize::Page4K,
         );
+        area.attachment = lease.map(|token| (start_va, token));
         area.backing_file = file_opt.map(|file| (file, page_offset));
         area.is_shared = is_shared;
         if is_shared && area.backing_file.is_none() {

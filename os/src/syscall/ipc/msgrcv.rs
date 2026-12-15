@@ -13,15 +13,16 @@ pub fn sys_msgrcv(msqid: usize, msgp: usize, msgsz: usize, msgtyp: isize, msgflg
     };
     let flags = MsgFlags::from_bits_truncate(msgflg);
     let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.lock();
-    let msg_man = ns_lckd.msg_manager();
+    let mut msg_man = ns.messages();
     if let Some(queue) = msg_man.get_queue(msqid as u32) {
-        let mut q = queue.lock();
+        let mut q = queue.state.lock();
         // 权限检查：需要读权限
         if !ipc_read_check(&q.get_msqid_ds().msg_perm, uid, gid) {
             return EACCES.as_isize();
         }
-        match q.get(msgtyp, msgsz, flags, pid) {
+        drop(q);
+        drop(msg_man);
+        match queue.receive(msgtyp, msgsz, flags, pid) {
             Ok(msg) => {
                 let actual_len = msg.mtext.len();
                 let copy_len = core::cmp::min(msgsz, actual_len);
@@ -45,7 +46,7 @@ pub fn sys_msgrcv(msqid: usize, msgp: usize, msgsz: usize, msgtyp: isize, msgflg
 
                 copy_len as isize
             }
-            Err(e) => e,
+            Err(e) => e.as_isize(),
         }
     } else {
         EINVAL.as_isize()

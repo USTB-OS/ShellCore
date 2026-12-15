@@ -1,27 +1,16 @@
-use crate::id_allocator::RecycleAllocator;
-use crate::sync::MPSafeCell;
-use crate::fs::TmpfsFileInode;
 use crate::fs::FileMapping;
+use crate::fs::TmpfsFileInode;
+use crate::id_allocator::RecycleAllocator;
 
+use super::IpcPerm;
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use spin::Mutex;
-use alloc::collections::BTreeMap;
-use super::IpcPerm;
-
-
-use lazy_static::lazy_static;
-
-lazy_static! {
-    /// 全局shm管理器
-    pub static ref SHM_MANAGER: MPSafeCell<ShmManager> = MPSafeCell::new(ShmManager::new());
-}
 
 pub struct ShmManager {
     id_allocator: RecycleAllocator,
     // id->Shm
     shms: BTreeMap<u32, Arc<Shm>>,
-    // addr -> shmid，供 shmdt 查找
-    attachments: BTreeMap<usize, u32>,
 }
 
 impl ShmManager {
@@ -29,7 +18,6 @@ impl ShmManager {
         Self {
             id_allocator: RecycleAllocator::new(),
             shms: BTreeMap::new(),
-            attachments: BTreeMap::new(),
         }
     }
     pub fn get_shm(&self, id: u32) -> Option<Arc<Shm>> {
@@ -44,7 +32,15 @@ impl ShmManager {
         self.shms.remove(&id);
         self.id_allocator.dealloc(id as usize);
     }
-    pub fn create_shm(&mut self, size: usize, key: i32, mode: u16, cpid: usize, uid: u32, gid: u32) -> Arc<Shm> {
+    pub fn create_shm(
+        &mut self,
+        size: usize,
+        key: i32,
+        mode: u16,
+        cpid: usize,
+        uid: u32,
+        gid: u32,
+    ) -> Arc<Shm> {
         let id = self.id_allocator.alloc();
         // 上溢出检查
         if id > u32::MAX as usize {
@@ -54,19 +50,12 @@ impl ShmManager {
         self.shms.insert(id as u32, shm.clone());
         shm
     }
-    /// 记录 shmat 的映射关系
-    pub fn record_attach(&mut self, shmid: u32, addr: usize) {
-        self.attachments.insert(addr, shmid);
-    }
-    /// 根据地址查找 shmid，查完后移除记录
-    pub fn take_attach(&mut self, addr: usize) -> Option<u32> {
-        self.attachments.remove(&addr)
-    }
 }
 
-
 /// 对应 Linux shmid_ds
-#[derive(zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy, Default)]
+#[derive(
+    zerocopy::IntoBytes, zerocopy::Immutable, zerocopy::FromBytes, Debug, Clone, Copy, Default,
+)]
 #[repr(C)]
 pub struct ShmidDs {
     pub shm_perm: IpcPerm,
@@ -83,7 +72,7 @@ pub struct ShmidDs {
 pub struct Shm {
     id: u32,
     // 状态信息，注意和inode stat不同
-    pub stat: Mutex<ShmidDs>,
+    stat: Mutex<ShmidDs>,
     inode: Arc<TmpfsFileInode>,
 }
 
@@ -93,6 +82,8 @@ impl Shm {
         perm.key = key;
         perm.mode = mode;
         perm.uid = uid;
+        perm.cuid = uid;
+        perm.cgid = gid;
         perm.gid = gid;
 
         let stat = ShmidDs {
@@ -106,7 +97,11 @@ impl Shm {
             shm_nattch: 0,
         };
         let inode = Arc::new(TmpfsFileInode::with_size(0o777, size));
-        Self { id, stat: Mutex::new(stat), inode }
+        Self {
+            id,
+            stat: Mutex::new(stat),
+            inode,
+        }
     }
     pub fn get_id(&self) -> u32 {
         self.id
@@ -117,10 +112,10 @@ impl Shm {
     pub fn get_key(&self) -> i32 {
         self.stat.lock().shm_perm.key
     }
-    pub fn inc_nattch(&self) {
+    fn inc_nattch(&self) {
         self.stat.lock().shm_nattch += 1;
     }
-    pub fn dec_nattch(&self) {
+    fn dec_nattch(&self) {
         let mut stat = self.stat.lock();
         if stat.shm_nattch > 0 {
             stat.shm_nattch -= 1;
@@ -146,14 +141,21 @@ impl Shm {
     }
 }
 
-pub fn get_new_shm(size: usize, key: i32, mode: u16, cpid: usize, uid: u32, gid: u32) -> Arc<Shm> {
-    SHM_MANAGER.exclusive_access().create_shm(size, key, mode, cpid, uid, gid)
+// One lease per attachment. Split VMAs share it, fork creates a fresh lease.
+struct Attachment(Arc<Shm>);
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        self.0.dec_nattch();
+    }
 }
-
-pub fn get_shm_by_id(id: u32) -> Option<Arc<Shm>> {
-    SHM_MANAGER.exclusive_access().shms.get(&id).cloned()
+impl crate::mm::MappingLease for Attachment {
+    fn fork(&self) -> Arc<dyn crate::mm::MappingLease> {
+        self.0.attach()
+    }
 }
-
-pub fn get_shm_by_key(key: i32) -> Option<Arc<Shm>> {
-    SHM_MANAGER.exclusive_access().shms.values().find(|s| s.get_key() == key).cloned()
+impl Shm {
+    pub(crate) fn attach(self: &Arc<Self>) -> Arc<dyn crate::mm::MappingLease> {
+        self.inc_nattch();
+        Arc::new(Attachment(self.clone()))
+    }
 }

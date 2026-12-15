@@ -11,10 +11,10 @@ pub fn sys_msgsnd(msqid: usize, msgp: usize, msgsz: usize, msgflg: usize) -> isi
         let cred = cred.exclusive_access();
         (cred.euid(), cred.egid())
     };
-    let _flags = MsgFlags::from_bits_truncate(msgflg);
+    let flags = MsgFlags::from_bits_truncate(msgflg);
 
     // 参数合法性检查
-    if msgsz as isize > 0x7FFFFFFF || (msgsz as isize) < 0 {
+    if msgsz > crate::ipc::msg::MSG_MAX_BYTES {
         return EINVAL.as_isize();
     }
 
@@ -42,15 +42,18 @@ pub fn sys_msgsnd(msqid: usize, msgp: usize, msgsz: usize, msgflg: usize) -> isi
 
     // 存入队列
     let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.lock();
-    let msg_man = ns_lckd.msg_manager();
+    let mut msg_man = ns.messages();
     if let Some(queue) = msg_man.get_queue(msqid as u32) {
-        let mut q = queue.lock();
+        let mut q = queue.state.lock();
         // 权限检查
         if !ipc_write_check(&q.get_msqid_ds().msg_perm, uid, gid) {
             return EACCES.as_isize();
         }
-        q.add(msg, pid).map(|_| 0).unwrap_or_else(|e| e)
+        drop(q);
+        drop(msg_man);
+        queue
+            .send(msg, flags, pid)
+            .map_or_else(|e| e.as_isize(), |_| 0)
     } else {
         EINVAL.as_isize()
     }

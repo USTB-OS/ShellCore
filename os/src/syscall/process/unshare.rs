@@ -1,7 +1,5 @@
 use super::*;
 
-//linux中，父子进程的fd_table这些本身是指向同一个实例的，但我们的pcb都是直接独立的fd_table
-//故unshare系统调用在我们的实现中没有实际效果，直接检查权限后放行即可
 pub fn sys_unshare(flags: i32) -> isize {
     // 所有当前支持的 unshare 标志位
     const CLONE_VM: i32 = 0x00000100;
@@ -30,6 +28,9 @@ pub fn sys_unshare(flags: i32) -> isize {
     let cred = task.cred();
     if cred.exclusive_access().euid() != 0 {
         return EPERM.as_isize();
+    }
+    if flags & CLONE_NEWIPC != 0 {
+        task.unshare_ipc();
     }
     0
 }

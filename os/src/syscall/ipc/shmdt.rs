@@ -10,27 +10,7 @@ pub fn sys_shmdt(shmaddr: usize) -> isize {
         return EINVAL.as_isize();
     }
 
-    // 查找该地址对应的 shmid
-    let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.lock();
-    let shmid = match ns_lckd.shm_manager().take_attach(shmaddr) {
-        Some(id) => id,
-        None => return EINVAL.as_isize(),
-    };
-
-    // 减计数
-    if let Some(shm) = ns_lckd.shm_manager().get_shm(shmid) {
-        shm.dec_nattch();
-    }
-
-    // 释放锁后再 unmap（避免死锁）
-    drop(ns_lckd);
-
-    let Some(mm) = crate::process::try_current_user_mm() else {
-        return EINVAL.as_isize();
-    };
-    match mm.munmap(shmaddr, crate::PAGE_SIZE) {
-        Ok(()) => 0,
-        Err(_) => EINVAL.as_isize(),
-    }
+    current_user_mm()
+        .detach_shared(shmaddr)
+        .map_or_else(|err| err.as_isize(), |_| 0)
 }

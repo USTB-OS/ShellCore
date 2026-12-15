@@ -15,15 +15,16 @@ pub fn sys_msgctl(msqid: u32, cmd: usize, buf: usize) -> isize {
         // 获取状态信息
         IPC_STAT => {
             let ns = current_ipc_namespace();
-            let mut ns_lckd = ns.lock();
-            let msg_man = ns_lckd.msg_manager();
+            let mut msg_man = ns.messages();
             if let Some(queue) = msg_man.get_queue(msqid) {
-                let q = queue.lock();
+                let q = queue.state.lock();
                 // 权限检查
                 if !ipc_read_check(&q.get_msqid_ds().msg_perm, uid, gid) {
                     return EACCES.as_isize();
                 }
                 let ds = q.get_msqid_ds();
+                drop(q);
+                drop(msg_man);
                 if write_user(&mm, buf as *mut MsqidDs, ds).is_err() {
                     return EFAULT.as_isize();
                 }
@@ -40,10 +41,9 @@ pub fn sys_msgctl(msqid: u32, cmd: usize, buf: usize) -> isize {
                 return EFAULT.as_isize();
             };
             let ns = current_ipc_namespace();
-            let mut ns_lckd = ns.lock();
-            let msg_man = ns_lckd.msg_manager();
+            let mut msg_man = ns.messages();
             if let Some(queue) = msg_man.get_queue(msqid) {
-                let mut q = queue.lock();
+                let mut q = queue.state.lock();
                 // 权限检查
                 // 写或所有者
                 if !(ipc_write_check(&q.get_msqid_ds().msg_perm, uid, gid)
@@ -52,6 +52,9 @@ pub fn sys_msgctl(msqid: u32, cmd: usize, buf: usize) -> isize {
                     return EACCES.as_isize();
                 }
                 q.apply_ipc_set(&ds);
+                drop(q);
+                drop(msg_man);
+                queue.changed();
                 0
             } else {
                 EINVAL.as_isize()
@@ -60,10 +63,9 @@ pub fn sys_msgctl(msqid: u32, cmd: usize, buf: usize) -> isize {
         // 删除消息队列
         IPC_RMID => {
             let ns = current_ipc_namespace();
-            let mut ns_lckd = ns.lock();
-            let msg_man = ns_lckd.msg_manager();
+            let mut msg_man = ns.messages();
             if let Some(queue) = msg_man.get_queue(msqid) {
-                let q = queue.lock();
+                let q = queue.state.lock();
                 let has_perm = ipc_owner_check(&q.get_msqid_ds().msg_perm, uid);
                 drop(q);
                 if !has_perm {

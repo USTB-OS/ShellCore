@@ -84,6 +84,7 @@ pub(in crate::mm) struct MapArea {
     /// 阻止换出标志，目前的实现实际上无意义
     pub(super) is_locked: bool,
     // 记录文件信息和页偏移，其中页偏移的语义为映射起始页在文件中的页偏移量
+    pub(super) attachment: Option<(usize, Arc<dyn crate::mm::MappingLease>)>,
     pub(super) backing_file: Option<(FileMapping, usize)>,
     /// A private file mapping which initially maps clean page-cache frames.
     /// Writable pages are deliberately installed read-only and become private
@@ -125,6 +126,7 @@ impl MapArea {
             is_shared: false,
             is_locked: false,
             page_size,
+            attachment: None,
             backing_file: None,
             page_cache_cow: false,
             file_zero_from: None,
@@ -165,6 +167,7 @@ impl MapArea {
             map_perm: another.map_perm,
             is_shared: another.is_shared,
             is_locked: another.is_locked,
+            attachment: another.attachment.clone(),
             backing_file: another.backing_file.clone(),
             page_cache_cow: another.page_cache_cow,
             file_zero_from: another.file_zero_from,
@@ -240,6 +243,7 @@ impl MapArea {
             map_perm: self.map_perm,
             is_shared: self.is_shared,
             is_locked: self.is_locked,
+            attachment: self.attachment.clone(),
             backing_file,
             page_cache_cow: self.page_cache_cow,
             file_zero_from: self.file_zero_from,

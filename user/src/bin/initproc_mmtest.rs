@@ -680,6 +680,57 @@ fn path_regression() -> i32 {
     0
 }
 
+fn ipc_regression() -> i32 {
+    const SHMGET: usize = 194;
+    const SHMDT: usize = 195;
+    const SHMAT: usize = 196;
+    const SHMCTL: usize = 197;
+    const MSGGET: usize = 186;
+    const MSGCTL: usize = 187;
+    const MSGRCV: usize = 188;
+    const MSGSND: usize = 189;
+    let id = syscall(SHMGET, [0, PAGE_SIZE * 2, 0o600]);
+    let addr = syscall(SHMAT, [id as usize, 0, 0]);
+    let queue = syscall(MSGGET, [0, 0o600, 0]);
+    if id < 0 || addr <= 0 || queue < 0 {
+        println!("IPC_REGRESSION setup {} {} {}", id, addr, queue);
+        return 1;
+    }
+    let base = addr as usize;
+    let second = (base + PAGE_SIZE) as *mut usize;
+    unsafe { second.write_volatile(42) };
+    let child = fork();
+    let mut message = [7usize, 99];
+    if child == 0 {
+        if unsafe { second.read_volatile() } != 42
+            || syscall(SHMDT, [base, 0, 0]) != 0
+            || syscall6(MSGSND, [queue as usize, message.as_ptr() as usize, 8, 0, 0, 0]) != 0
+            || syscall(97, [0x0800_0000, 0, 0]) != 0
+            || syscall(SHMAT, [id as usize, 0, 0]) != -22
+        {
+            exit(1);
+        }
+        exit(0);
+    }
+    let mut status = -1;
+    message.fill(0);
+    if child < 0 || waitpid(child as usize, &mut status) != child || status != 0
+        || syscall6(MSGRCV, [queue as usize, message.as_mut_ptr() as usize, 8, 7, 0o4000, 0]) != 8
+        || message != [7, 99]
+        || syscall(MSGCTL, [queue as usize, 0, 0]) != 0
+        || syscall(SHMCTL, [id as usize, 0, 0]) != 0
+        || unsafe { second.read_volatile() } != 42
+        || syscall(SHMDT, [base, 0, 0]) != 0
+        || syscall(SHMDT, [base, 0, 0]) != -22
+        || syscall(SYS_MPROTECT, [base + PAGE_SIZE, PAGE_SIZE, PROT_READ_WRITE]) >= 0
+    {
+        println!("IPC_REGRESSION failed status={} msg={:?}", status, message);
+        return 1;
+    }
+    println!("IPC_REGRESSION pass");
+    0
+}
+
 fn signal_sched_regression() -> bool {
     const SETPARAM: usize = 118;
     const GETPARAM: usize = 121;
@@ -1166,7 +1217,8 @@ fn file_io_regression() -> i32 {
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if child_wait_regression() != 0
+    if ipc_regression() != 0
+        || child_wait_regression() != 0
         || virtual_fs_regression() != 0
         || path_regression() != 0
         || inode_io_regression() != 0

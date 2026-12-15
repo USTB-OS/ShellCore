@@ -12,6 +12,15 @@ impl MemorySet {
         // 快照父进程：只持有 areas 读锁；页表按“area -> PageTable”顺序逐段获取。
         let parent_areas = user_space.layout.read();
 
+        let mut leases = BTreeMap::new();
+        let mut copy_area = |area: &MapArea| {
+            let mut copy = MapArea::from_another(area);
+            if let Some((_, token)) = &mut copy.attachment {
+                let id = Arc::as_ptr(token) as *const () as usize;
+                *token = leases.entry(id).or_insert_with(|| token.fork()).clone();
+            }
+            copy
+        };
         let mut parent_permissions_tightened = false;
         // 复制用户拥有的段
         for area_arc in parent_areas.regions.values() {
@@ -28,7 +37,7 @@ impl MemorySet {
             // Copying one through push() would call map_one(), while a guard
             // mapping is supposed to be a no-op rather than an allocation.
             if map_type == MapType::Guard {
-                let new_area = MapArea::from_another(&area);
+                let new_area = copy_area(&area);
                 let key = new_area.vpn_range.get_start();
                 memory_set
                     .layout
@@ -46,7 +55,7 @@ impl MemorySet {
                 || !map_perm.intersects(MapPermission::R | MapPermission::W | MapPermission::X))
                 && area.data_frames.lock().is_empty()
             {
-                let new_area = MapArea::from_another(&area);
+                let new_area = copy_area(&area);
                 let key = new_area.vpn_range.get_start();
                 memory_set
                     .layout
@@ -57,7 +66,7 @@ impl MemorySet {
             }
             let share_user_pages = matches!(map_type, MapType::Framed | MapType::File);
             if share_user_pages {
-                let new_area = MapArea::from_another(&area);
+                let new_area = copy_area(&area);
                 let key = new_area.vpn_range.get_start();
                 let child_area_arc = Arc::new(VersionedArea::new(new_area));
                 memory_set
@@ -123,7 +132,7 @@ impl MemorySet {
                 // 恒等映射和窗口映射的物理页号由虚拟页号决定。
                 // push 已为子进程建立相同映射，无需把物理页复制到自身。
                 debug_assert!(matches!(map_type, MapType::Identical | MapType::Windowed));
-                let new_area = MapArea::from_another(&area);
+                let new_area = copy_area(&area);
                 let start_va: VirtAddr = new_area.vpn_range.get_start().into();
                 memory_set.push(new_area, None, start_va.0);
             }

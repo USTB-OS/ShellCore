@@ -10,16 +10,18 @@ pub fn sys_msgget(key: u32, msgflg: usize) -> isize {
         (cred.euid(), cred.egid())
     };
     let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.lock();
-    let msg_man = ns_lckd.msg_manager();
-    let result = msg_man.msgget(key, flags, mode, uid, gid);
+    let mut msg_man = ns.messages();
+    let result = match msg_man.msgget(key, flags, mode, uid, gid) {
+        Ok(id) => id,
+        Err(e) => return e.as_isize(),
+    };
     // 找到队列，权限检查
     if result > 0 {
         let need_rd = flags.contains(MsgGetFlags::MSG_RD);
         let need_wr = flags.contains(MsgGetFlags::MSG_WR);
         if need_rd || need_wr {
             if let Some(queue) = msg_man.get_queue(result as u32) {
-                let q = queue.lock();
+                let q = queue.state.lock();
                 let perm = &q.get_msqid_ds().msg_perm;
                 if need_rd && !ipc_read_check(perm, uid, gid) {
                     return EACCES.as_isize();
@@ -30,5 +32,5 @@ pub fn sys_msgget(key: u32, msgflg: usize) -> isize {
             }
         }
     }
-    result
+    result as isize
 }

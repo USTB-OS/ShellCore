@@ -14,7 +14,7 @@ mod user_access;
 mod user_buffer;
 
 use crate::arch::mm::pte;
-use address::{StepByOne, VirtAddr, VirtPageNum, VPNRange};
+use address::{StepByOne, VPNRange, VirtAddr, VirtPageNum};
 use memory_set::MapArea;
 use page_table::PageTable;
 use user_buffer::UserBufferSegment;
@@ -73,4 +73,9 @@ pub fn memory_stats() -> MemoryStats {
 pub fn dma_region() -> core::ops::Range<PhysAddr> {
     let memory = boot_memory();
     PhysAddr::from(memory.dma_start)..PhysAddr::from(memory.dma_end)
+}
+
+/// Lifetime token for an attachment shared by all fragments of a mapping.
+pub(crate) trait MappingLease: Send + Sync {
+    fn fork(&self) -> alloc::sync::Arc<dyn MappingLease>;
 }

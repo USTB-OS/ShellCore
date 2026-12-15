@@ -29,7 +29,7 @@ pub fn sys_fcntl(fd: usize, cmd: usize, arg: usize) -> isize {
             }
             let mut new_fd = arg;
             while new_fd < inner.fds.len() {
-                if inner.fds[new_fd].file.is_none() {
+                if inner.fds[new_fd].is_available() {
                     break;
                 }
                 new_fd += 1;
@@ -41,18 +41,12 @@ pub fn sys_fcntl(fd: usize, cmd: usize, arg: usize) -> isize {
             if !ensure_fd_slots(&mut inner, new_fd + 1) {
                 return EBADF.as_isize();
             }
-            let file = Arc::clone(inner.fds[fd].file.as_ref().unwrap());
-            let old_status = inner.fds[fd].status;
-            inner.set_fd(
-                new_fd,
-                file,
-                if cmd == F_DUPFD_CLOEXEC {
-                    FdFlags::CLOEXEC
-                } else {
-                    FdFlags::empty()
-                },
-                old_status,
-            );
+            let flags = if cmd == F_DUPFD_CLOEXEC {
+                FdFlags::CLOEXEC
+            } else {
+                FdFlags::empty()
+            };
+            inner.fds[new_fd] = inner.fds[fd].duplicate(flags);
             new_fd as isize
         }
         F_GETFD => {
@@ -70,10 +64,11 @@ pub fn sys_fcntl(fd: usize, cmd: usize, arg: usize) -> isize {
             }
             0
         }
-        F_GETFL => inner.fds[fd].status as isize,
+        F_GETFL => inner.fds[fd].status() as isize,
         F_SETFL => {
-            let old = inner.fds[fd].status;
-            inner.fds[fd].status = (old & O_ACCMODE) | (arg & !O_ACCMODE);
+            // F_SETFL 不应改变访问模式、创建标志或描述符标志。
+            const MUTABLE: usize = 0o2000 | O_NONBLOCK | 0o10000 | 0o20000 | 0o1000000;
+            inner.fds[fd].update_status(MUTABLE, arg);
             0
         }
         F_GETPIPE_SIZE => {

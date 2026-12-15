@@ -12,7 +12,7 @@ pub fn sys_eventfd2(initval: u32, flags: i32) -> isize {
         fd,
         Arc::new(EventFile::new(initval)),
         FdFlags::from_bits_truncate(flags as usize) & FdFlags::CLOEXEC,
-        flags as usize & FdFlags::NONBLOCK.bits(),
+        OpenFlags::RDWR.bits() as usize | (flags as usize & OpenFlags::NONBLOCK.bits() as usize),
     );
     fd as isize
 }

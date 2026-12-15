@@ -16,7 +16,7 @@ pub fn sys_read(fd: usize, buf: *const u8, len: usize) -> isize {
     }
     if let Some(file) = &inner.fds[fd].file {
         let file = file.clone();
-        let status = inner.fds[fd].status;
+        let status = inner.fds[fd].status();
         drop(inner);
         if !file.readable() {
             return EBADF.as_isize();

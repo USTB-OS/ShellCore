@@ -11,7 +11,7 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
             if fd >= inner.fds.len() || inner.fds[fd].file.is_none() {
                 return crate::syscall::errno::Errno::EBADF.as_isize();
             }
-            let status = inner.fds[fd].status;
+            let status = inner.fds[fd].status();
             if (status & O_PATH) != 0 {
                 return crate::syscall::errno::Errno::EBADF.as_isize();
             }
@@ -136,11 +136,7 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
                 let _ = orig_socket.add_backlog_listener(local_port);
             }
         }
-        inner.fds[new_fd] = FileDescriptor {
-            file: Some(accepted_file),
-            flags: FdFlags::empty(),
-            status:O_RDWR as usize ,
-        };
+        inner.set_fd(new_fd, accepted_file, FdFlags::empty(), O_RDWR as usize);
         drop(inner);
         if let Some((ep, mut address, mut length)) = peer_output {
             let smoltcp::wire::IpAddress::Ipv4(ip) = ep.addr;

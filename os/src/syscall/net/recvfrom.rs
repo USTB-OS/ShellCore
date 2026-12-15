@@ -19,7 +19,7 @@ pub fn sys_recvfrom(
         return Errno::EBADF.as_isize();
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
-    let fd_status = inner.fds[fd].status;
+    let fd_status = inner.fds[fd].status();
     drop(inner);
     let is_nonblocking = (_flags & MSG_DONTWAIT != 0)
         || (fd_status & 0o4000) != 0;

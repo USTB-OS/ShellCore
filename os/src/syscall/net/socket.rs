@@ -34,12 +34,8 @@ pub fn sys_socket(domain: usize, socket_type: usize, protocol: usize) -> isize {
         // 否则默认按 TCP (SOCK_STREAM) 处理
         Arc::new(crate::net::socket::TcpSocket::new())
     };
-    let fd_desc = FileDescriptor {
-        file: Some(socket_file),
-        flags: FdFlags::from_bits_truncate(if nonblock { 0o4000 } else { 0 } | if cloexec { 0o2000000 } else { 0 }),
-        status: if nonblock { 0o4000 } else { 0 },
-    };
-    inner.fds[fd] = fd_desc;
+    let fd_flags = if cloexec { FdFlags::CLOEXEC } else { FdFlags::empty() };
+    inner.set_fd(fd, socket_file, fd_flags, O_RDWR as usize | if nonblock { 0o4000 } else { 0 });
     warn!(
         "[kernel] sys_socket: pid={} created {} {} socket, protocol={}, nonblock={}, allocated fd={}",
         task.getpid(),                                // 当前进程 PID

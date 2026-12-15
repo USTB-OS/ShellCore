@@ -126,12 +126,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
                 return EFAULT.as_isize();
             };
             const O_NONBLOCK: usize = 0o4000;
-            let mut fd_table = files.exclusive_access();
-            if nonblocking != 0 {
-                fd_table.fds[fd].status |= O_NONBLOCK;
-            } else {
-                fd_table.fds[fd].status &= !O_NONBLOCK;
-            }
+            fd_table[fd].update_status(O_NONBLOCK, if nonblocking != 0 { O_NONBLOCK } else { 0 });
             0
         }
         RTC_RD_TIME => {

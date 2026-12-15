@@ -43,7 +43,6 @@ use crate::net::MsgHdr;
 use crate::net::IoVec;
 use crate::net::netlink::StandardNetlinkSocket;
 use crate::net::socket::UdpSocket;
-use crate::process::FileDescriptor;
 use crate::process::FdFlags;
 use crate::net::net_poll;
 use core::sync::atomic::{AtomicU16, Ordering};

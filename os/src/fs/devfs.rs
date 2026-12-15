@@ -1,6 +1,6 @@
 use crate::fs::{InodeDirectory, InodeMetadata, InodePages};
 use crate::syscall::errno::Errno;
-use super::{VfsInode, Stat, Statx, StatxTimestamp, ROOT_DENTRY};
+use super::{VfsInode, Stat, Statx, ROOT_DENTRY};
 use alloc::sync::Arc;
 use alloc::string::String;
 use crate::fs::tmpfs::TmpfsDirInode;
@@ -142,8 +142,6 @@ impl InodeMetadata for TtyInode {
             ..Default::default()
         }
     }
-    // 保持默认/空实现
-    fn get_statx(&self) -> super::Statx { stat_to_statx(&self.get_stat()) }
 }
 
 impl InodeDirectory for TtyInode {}
@@ -177,7 +175,6 @@ impl InodeMetadata for NullInode {
             ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    fn get_statx(&self) -> Statx { stat_to_statx(&self.get_stat()) }
 }
 
 impl InodeDirectory for NullInode {}
@@ -221,7 +218,6 @@ impl InodeMetadata for ZeroInode {
             ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    fn get_statx(&self) -> Statx { stat_to_statx(&self.get_stat()) }
 }
 
 impl InodeDirectory for ZeroInode {}
@@ -261,7 +257,6 @@ impl InodeMetadata for RtcInode {
             ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
     }
-    fn get_statx(&self) -> Statx { stat_to_statx(&self.get_stat()) }
 }
 
 impl InodeDirectory for RtcInode {}
@@ -285,32 +280,5 @@ pub fn mount_devfs() {
 impl NullInode {
     pub fn new() -> Self {
         Self { ino: get_next_ino() }
-    }
-}
-
-// Convert a `Stat` to `Statx` for VFS implementations.
-fn stat_to_statx(stat: &Stat) -> Statx {
-    Statx {
-        stx_mask: 0,
-        stx_blksize: stat.blksize as u32,
-        stx_attributes: 0,
-        stx_nlink: stat.nlink,
-        stx_uid: stat.uid,
-        stx_gid: stat.gid,
-        stx_mode: stat.mode as u16,
-        __spare0: [0u16; 1],
-        stx_ino: stat.ino,
-        stx_size: stat.size as u64,
-        stx_blocks: stat.blocks as u64,
-        stx_attributes_mask: 0,
-        stx_atime: StatxTimestamp { tv_sec: stat.atime_sec, tv_nsec: stat.atime_nsec as u32, __reserved: 0 },
-        stx_btime: StatxTimestamp { tv_sec: 0, tv_nsec: 0, __reserved: 0 },
-        stx_ctime: StatxTimestamp { tv_sec: stat.ctime_sec, tv_nsec: stat.ctime_nsec as u32, __reserved: 0 },
-        stx_mtime: StatxTimestamp { tv_sec: stat.mtime_sec, tv_nsec: stat.mtime_nsec as u32, __reserved: 0 },
-        stx_rdev_major: (stat.rdev >> 32) as u32,
-        stx_rdev_minor: stat.rdev as u32,
-        stx_dev_major: (stat.dev >> 32) as u32,
-        stx_dev_minor: stat.dev as u32,
-        __spare2: [0u64; 14],
     }
 }

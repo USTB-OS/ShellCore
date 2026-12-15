@@ -18,7 +18,7 @@ pub fn sys_write(fd: usize, buf: *const u8, len: usize) -> isize {
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
 
-    let status = inner.fds[fd].status;
+    let status = inner.fds[fd].status();
     drop(inner);
     if !file.writable() {
         return EBADF.as_isize();
@@ -30,7 +30,7 @@ pub fn sys_write(fd: usize, buf: *const u8, len: usize) -> isize {
         return EFAULT.as_isize();
     };
 
-    let nonblock = status & (O_NONBLOCK | O_NDELAY) != 0;
-    file.write(user_buffer, nonblock)
+    let flags = crate::fs::OpenFlags::from_bits_truncate(status as u32);
+    file.write(user_buffer, flags)
         .map_or_else(|err| err.as_isize(), |n| n as isize)
 }

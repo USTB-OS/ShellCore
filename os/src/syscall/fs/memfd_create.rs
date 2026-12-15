@@ -62,7 +62,7 @@ pub fn sys_memfd_create(name: *const u8, flags: u32) -> isize {
             } else {
                 FdFlags::empty()
             },
-            0,
+            O_RDWR as usize,
         );
 
         trace!(

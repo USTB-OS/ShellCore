@@ -172,5 +172,5 @@ pub fn create_memfd(name: &str, page_size: PageSize) -> Arc<OSInode> {
     let writable = true;
     let vfs_inode: Arc<dyn VfsInode> = Arc::new(MemFdInode::new(page_size));
     let dentry = Dentry::new(name.into(), vfs_inode, Weak::new());
-    Arc::new(OSInode::new(readable, writable, false, dentry))
+    Arc::new(OSInode::new(readable, writable, dentry))
 }

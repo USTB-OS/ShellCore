@@ -1,4 +1,6 @@
 // os/src/net/netlink.rs  Netlink 协议族实现)
+use crate::fs::OpenFlags;
+use crate::fs::{PollEvents, PollQueue};
 use crate::syscall::errno::Errno;
 use crate::fs::{File, Stat};
 use crate::drivers::net::{EthernetDevice, NET_DEVICE};
@@ -63,6 +65,7 @@ fn nlmsg_align(len: usize) -> usize {
 // Netlink 套接字结构
 
 pub struct StandardNetlinkSocket {
+    read_waiters: PollQueue,
     pub protocol: i32, // 记录创建时指定的协议，如 NETLINK_ROUTE
     pub rx_buffer: Arc<Mutex<VecDeque<Vec<u8>>>>,
 }
@@ -70,6 +73,7 @@ pub struct StandardNetlinkSocket {
 impl StandardNetlinkSocket {
     pub fn new(protocol: i32) -> Self {
         Self {
+            read_waiters: Arc::new(crate::sync::MPSafeCell::new(crate::sync::WaitQueue::new())),
             protocol,
             rx_buffer: Arc::new(Mutex::new(VecDeque::new())),
         }
@@ -123,14 +127,22 @@ impl File for StandardNetlinkSocket {
     fn readable(&self) -> bool {
         true
     }
-    fn ready_to_read(&self) -> bool {
-        !self.rx_buffer.lock().is_empty()
+    fn poll_wait_queues(&self, interests: PollEvents) -> Vec<PollQueue> {
+        if interests.contains(PollEvents::IN) {
+            vec![self.read_waiters.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        interests.ready(!self.rx_buffer.lock().is_empty(), true)
     }
     fn writable(&self) -> bool {
         true
     }
 
-    fn write(&self, buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, _flags: OpenFlags) -> Result<usize, Errno> {
         const RTM_NEWLINK: u16 = 16;
         const RTM_NEWADDR: u16 = 20;
         const RTM_GETLINK: u16 = 18;
@@ -354,6 +366,9 @@ impl File for StandardNetlinkSocket {
             offset += aligned_msg_len;
         }
 
+        if !self.rx_buffer.lock().is_empty() {
+            crate::process::scheduler::wait::wake_up_all_mp(&self.read_waiters);
+        }
         Ok(total_len)
     }
     fn read(&self, mut buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {

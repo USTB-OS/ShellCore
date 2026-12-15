@@ -136,7 +136,6 @@ const F_SETLKW: usize = 7;
 const F_DUPFD_CLOEXEC: usize = 1030;
 const F_GETPIPE_SIZE: usize = 1032;
 const FD_CLOEXEC: usize = 1;
-const O_ACCMODE: usize = 0o3;
 const O_NONBLOCK: usize = 0o4000;
 const O_NDELAY: usize = O_NONBLOCK;
 const O_CLOEXEC: u32 = 0o2000000;

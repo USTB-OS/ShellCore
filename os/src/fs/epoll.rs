@@ -1,10 +1,13 @@
-use crate::syscall::errno::Errno;
+use crate::fs::OpenFlags;
 use crate::fs::{File, Stat};
+use crate::fs::{PollEvents, PollQueue};
 use crate::mm::UserBuffer;
 use crate::process::scheduler::wait::wake_up_all_mp;
 use crate::sync::{MPSafeCell, WaitQueue};
+use crate::syscall::errno::Errno;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use spin::Mutex;
 
 /// Epoll 事件
@@ -19,12 +22,12 @@ pub struct EpollEvent {
 /// Epoll 文件
 pub struct EpollFile {
     /// 监控事件：fd -> EpollEvent
-    /// 
+    ///
     /// 与下面的 watched_files 保持一致性，epoll_ctl 添加/删除时同时修改两者
     /// 后续考虑合并为一张表
     pub interest_list: Mutex<BTreeMap<usize, EpollEvent>>,
     /// 文件可能在 epoll 删除前被关闭，保持文件生命周期
-    /// 
+    ///
     /// bug：文件被关闭后 fd 可能被重用，后续应该修改
     /// 但现在的实现能跑通 buildstorm
     pub watched_files: Mutex<BTreeMap<usize, Arc<dyn File>>>,
@@ -52,15 +55,34 @@ impl EpollFile {
 }
 
 impl File for EpollFile {
-
-    fn readable(&self) -> bool { true }
-    fn writable(&self) -> bool { false }
+    fn readable(&self) -> bool {
+        true
+    }
+    fn writable(&self) -> bool {
+        false
+    }
     fn get_stat(&self) -> Stat {
         // 匿名 Inode 的标准返回
         Stat {
-            dev: 0, ino: 0, mode: 0, nlink: 1, uid: 0, gid: 0, rdev: 0, __pad: 0,
-            size: 0, blksize: 0, __pad2: 0, blocks: 0, atime_sec: 0, atime_nsec: 0,
-            mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
+            dev: 0,
+            ino: 0,
+            mode: 0,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            __pad: 0,
+            size: 0,
+            blksize: 0,
+            __pad2: 0,
+            blocks: 0,
+            atime_sec: 0,
+            atime_nsec: 0,
+            mtime_sec: 0,
+            mtime_nsec: 0,
+            ctime_sec: 0,
+            ctime_nsec: 0,
+            __unused: [0; 2],
         }
     }
 }
@@ -72,7 +94,11 @@ pub struct EventFile {
 }
 
 impl EventFile {
-    fn wait_for_count(&self, nonblock: bool, blocked: impl FnOnce(u64) -> bool) -> Result<(), Errno> {
+    fn wait_for_count(
+        &self,
+        nonblock: bool,
+        blocked: impl FnOnce(u64) -> bool,
+    ) -> Result<(), Errno> {
         if nonblock {
             return Err(Errno::EAGAIN);
         }
@@ -98,12 +124,15 @@ impl EventFile {
 }
 
 impl File for EventFile {
-
-    fn readable(&self) -> bool { true }
-    fn ready_to_read(&self) -> bool { *self.count.lock() > 0 }
-    fn writable(&self) -> bool { true }
-    fn ready_to_write(&self) -> bool {
-        *self.count.lock() < u64::MAX - 1
+    fn readable(&self) -> bool {
+        true
+    }
+    fn writable(&self) -> bool {
+        true
+    }
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        let count = *self.count.lock();
+        interests.ready(count > 0, count < u64::MAX - 1)
     }
 
     fn read(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
@@ -125,7 +154,8 @@ impl File for EventFile {
         Ok(8)
     }
 
-    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, flags: OpenFlags) -> Result<usize, Errno> {
+        let nonblock = flags.contains(OpenFlags::NONBLOCK);
         if buf.len() < 8 {
             return Err(Errno::EINVAL);
         }
@@ -152,12 +182,28 @@ impl File for EventFile {
     }
     fn get_stat(&self) -> Stat {
         Stat {
-            dev: 0, ino: 0, mode: 0, nlink: 1, uid: 0, gid: 0, rdev: 0, __pad: 0,
-            size: 0, blksize: 0, __pad2: 0, blocks: 0, atime_sec: 0, atime_nsec: 0,
-            mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
+            dev: 0,
+            ino: 0,
+            mode: 0,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            __pad: 0,
+            size: 0,
+            blksize: 0,
+            __pad2: 0,
+            blocks: 0,
+            atime_sec: 0,
+            atime_nsec: 0,
+            mtime_sec: 0,
+            mtime_nsec: 0,
+            ctime_sec: 0,
+            ctime_nsec: 0,
+            __unused: [0; 2],
         }
     }
-    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, _interests: PollEvents) -> Vec<PollQueue> {
         alloc::vec![self.poll_waiters.clone()]
     }
 }

@@ -64,14 +64,10 @@ pub fn sys_ppoll(
             }
         }
 
-        match block_on_ppoll_queues(
-            &mm,
-            ufds_ptr,
-            nfds,
-            &wait_queues,
-            deadline_ns,
-            effective_mask,
-        ) {
+        match block_on_poll_queues(&wait_queues, deadline_ns, effective_mask, || {
+            let (count, _) = ppoll_collect_ready(&mm, ufds_ptr, nfds)?;
+            Ok((count > 0).then_some(count))
+        }) {
             Ok(Some(ready_count)) => return ready_count as isize,
             Ok(None) => {}
             Err(errno) => return errno,

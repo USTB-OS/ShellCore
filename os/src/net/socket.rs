@@ -1,4 +1,6 @@
 // os/src/net/socket.rs
+use crate::fs::OpenFlags;
+use crate::fs::{PollEvents, PollQueue};
 use crate::syscall::errno::Errno;
 use crate::fs::{File, Stat}; // 引入 File trait 和 Stat
 use crate::mm::UserBuffer; // 引入 UserBuffer
@@ -205,72 +207,41 @@ impl File for TcpSocket {
     fn readable(&self) -> bool {
         true
     }
-    fn ready_to_read(&self) -> bool {
-        let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-        if !sockets.iter().any(|(handle, _)| handle == self.handle) {
-            return true;
-        }
-        if self.is_listener.load(core::sync::atomic::Ordering::SeqCst) {
-            let mut handles = vec![self.handle];
-            handles.extend(self.backlog_handles.lock().iter().copied());
-            return handles.into_iter().any(|handle| {
-                let socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
-                matches!(
-                    socket.state(),
-                    State::Established | State::SynReceived | State::CloseWait
-                )
-            });
-        }
-        let socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(self.handle);
-        let state = socket.state();
-        if state == smoltcp::socket::tcp::State::Listen {
-            return false;
-        }
-        let is_eof = !socket.may_recv()
-            || matches!(
-                state,
-                smoltcp::socket::tcp::State::CloseWait
-                    | smoltcp::socket::tcp::State::Closed
-                    | smoltcp::socket::tcp::State::TimeWait
-                    | smoltcp::socket::tcp::State::LastAck
-                    | smoltcp::socket::tcp::State::Closing
-            );
-        socket.can_recv() || is_eof
-    }
     fn writable(&self) -> bool {
         true
     }
-    fn ready_to_write(&self) -> bool {
-        let mut sockets = SOCKET_SET.exclusive_access();
-        if !sockets.iter().any(|(handle, _)| handle == self.handle) {
-            return false;
-        }
-        let socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(self.handle);
-        socket.can_send() || !socket.may_send()
-    }
 
-    fn poll_hangup(&self) -> bool {
-        let mut sockets = SOCKET_SET.exclusive_access();
-        let Some((_, socket)) = sockets
-            .iter_mut()
-            .find(|(handle, _)| *handle == self.handle)
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        let sockets = SOCKET_SET.exclusive_access();
+        let Some((_, smoltcp::socket::Socket::Tcp(socket))) =
+            sockets.iter().find(|(handle, _)| *handle == self.handle)
         else {
-            return true;
+            return interests.ready(true, false) | PollEvents::HUP;
         };
-        let socket = match socket {
-            smoltcp::socket::Socket::Tcp(socket) => socket,
-            _ => return true,
+        let listener = self.is_listener.load(core::sync::atomic::Ordering::SeqCst);
+        let readable = if listener && interests.contains(PollEvents::IN) {
+            let backlog = self.backlog_handles.lock();
+            sockets.iter().any(|(handle, socket)| {
+                (handle == self.handle || backlog.contains(&handle))
+                    && matches!(socket, smoltcp::socket::Socket::Tcp(tcp)
+                        if matches!(tcp.state(), State::Established | State::SynReceived | State::CloseWait))
+            })
+        } else {
+            socket.state() != State::Listen && (socket.can_recv() || !socket.may_recv()
+                || matches!(socket.state(), State::CloseWait | State::Closed | State::TimeWait | State::LastAck | State::Closing))
         };
-        !socket.may_recv() && !socket.may_send()
+        let mut events = interests.ready(readable, socket.can_send() || !socket.may_send());
+        events.set(PollEvents::HUP, !listener && !socket.may_recv() && !socket.may_send());
+        events
     }
 
-    fn poll_wait_queues(&self, interests: u32) -> Vec<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, interests: PollEvents) -> Vec<PollQueue> {
         let mut queues = Vec::new();
         let mut handles = vec![self.handle];
         if self.is_listener.load(core::sync::atomic::Ordering::SeqCst) {
             handles.extend(self.backlog_handles.lock().iter().copied());
         }
-        if interests & 0x001 != 0 {
+        if interests.contains(PollEvents::IN) {
             for handle in handles.iter().copied() {
                 if let Some(queue) = socket_poll_wait_queue(handle, false) {
                     if !queues.iter().any(|existing| Arc::ptr_eq(existing, &queue)) {
@@ -279,7 +250,7 @@ impl File for TcpSocket {
                 }
             }
         }
-        if interests & 0x004 != 0 {
+        if interests.contains(PollEvents::OUT) {
             for handle in handles.iter().copied() {
                 if let Some(queue) = socket_poll_wait_queue(handle, true) {
                     if !queues.iter().any(|existing| Arc::ptr_eq(existing, &queue)) {
@@ -366,7 +337,8 @@ impl File for TcpSocket {
         }
     }
 
-    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, flags: OpenFlags) -> Result<usize, Errno> {
+        let nonblock = flags.contains(OpenFlags::NONBLOCK);
         if buf.len() == 0 {
             return Ok(0);
         }
@@ -564,38 +536,26 @@ impl File for UdpSocket {
     fn readable(&self) -> bool {
         true
     }
-    fn ready_to_read(&self) -> bool {
-        let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-        if !sockets.iter().any(|(handle, _)| handle == self.handle) {
-            return true;
-        }
-        let socket = sockets.get_mut::<smoltcp::socket::udp::Socket>(self.handle);
-        socket.can_recv()
-    }
     fn writable(&self) -> bool {
         true
     }
-    fn ready_to_write(&self) -> bool {
-        let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-        if !sockets.iter().any(|(handle, _)| handle == self.handle) {
-            return false;
-        }
-        let socket = sockets.get_mut::<smoltcp::socket::udp::Socket>(self.handle);
-        socket.can_send()
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        let sockets = SOCKET_SET.exclusive_access();
+        let Some((_, smoltcp::socket::Socket::Udp(socket))) =
+            sockets.iter().find(|(handle, _)| *handle == self.handle)
+        else {
+            return interests.ready(true, false) | PollEvents::HUP;
+        };
+        interests.ready(socket.can_recv(), socket.can_send())
     }
-    fn poll_hangup(&self) -> bool {
-        let sockets = crate::net::SOCKET_SET.exclusive_access();
-        let missing = !sockets.iter().any(|(handle, _)| handle == self.handle);
-        missing
-    }
-    fn poll_wait_queues(&self, interests: u32) -> Vec<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, interests: PollEvents) -> Vec<PollQueue> {
         let mut queues = Vec::new();
-        if interests & 0x001 != 0 {
+        if interests.contains(PollEvents::IN) {
             if let Some(queue) = socket_poll_wait_queue(self.handle, false) {
                 queues.push(queue);
             }
         }
-        if interests & 0x004 != 0 {
+        if interests.contains(PollEvents::OUT) {
             if let Some(queue) = socket_poll_wait_queue(self.handle, true) {
                 if !queues.iter().any(|existing| Arc::ptr_eq(existing, &queue)) {
                     queues.push(queue);
@@ -660,7 +620,8 @@ impl File for UdpSocket {
             }
         }
     }
-    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, flags: OpenFlags) -> Result<usize, Errno> {
+        let nonblock = flags.contains(OpenFlags::NONBLOCK);
         // 先把用户缓冲区的数据拷贝出来，避免在 loop 里面反复拷贝
         let mut temp_buf = alloc::vec![0u8; buf.len()];
         let mut current = 0;
@@ -853,7 +814,8 @@ impl File for UnixSocket {
         Ok(copied)
     }
 
-    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, flags: OpenFlags) -> Result<usize, Errno> {
+        let nonblock = flags.contains(OpenFlags::NONBLOCK);
         let payload_len = buf.len();
         if payload_len == 0 {
             return Ok(0);
@@ -920,33 +882,20 @@ impl File for UnixSocket {
         Ok(payload_len)
     }
 
-    fn ready_to_read(&self) -> bool {
-        let inner = self.inner.lock();
-        !inner.recv_queue.is_empty() || inner.peer.as_ref().and_then(Weak::upgrade).is_none()
-    }
-
-    fn ready_to_write(&self) -> bool {
-        let peer = {
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        let (readable, peer) = {
             let inner = self.inner.lock();
-            inner.peer.as_ref().and_then(Weak::upgrade)
+            (!inner.recv_queue.is_empty(), inner.peer.as_ref().and_then(Weak::upgrade))
         };
         let Some(peer) = peer else {
-            return true;
+            return interests.ready(true, true) | PollEvents::HUP;
         };
-        let peer_inner = peer.lock();
-        peer_inner.recv_bytes < UNIX_SOCKET_RECV_LIMIT
+        let writable = interests.contains(PollEvents::OUT)
+            && peer.lock().recv_bytes < UNIX_SOCKET_RECV_LIMIT;
+        interests.ready(readable, writable)
     }
 
-    fn poll_hangup(&self) -> bool {
-        self.inner
-            .lock()
-            .peer
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .is_none()
-    }
-
-    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, _interests: PollEvents) -> Vec<PollQueue> {
         alloc::vec![self.inner.lock().poll_waiters.clone()]
     }
 
@@ -1102,37 +1051,25 @@ impl File for RawSocket {
     fn readable(&self) -> bool {
         true
     }
-    fn ready_to_read(&self) -> bool {
-        let mut sockets = SOCKET_SET.exclusive_access();
-        if !sockets.iter().any(|(handle, _)| handle == self.handle) {
-            return true;
-        }
-        let socket = sockets.get_mut::<RawSocketSmol>(self.handle);
-        socket.can_recv()
-    }
-
     fn writable(&self) -> bool {
         true
     }
-    fn ready_to_write(&self) -> bool {
-        let mut sockets = SOCKET_SET.exclusive_access();
-        if !sockets.iter().any(|(handle, _)| handle == self.handle) {
-            return false;
-        }
-        let socket = sockets.get_mut::<RawSocketSmol>(self.handle);
-        socket.can_send()
-    }
-    fn poll_hangup(&self) -> bool {
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        let local_ready = !self.local_rx_buffer.lock().is_empty();
         let sockets = SOCKET_SET.exclusive_access();
-        let missing = !sockets.iter().any(|(handle, _)| handle == self.handle);
-        missing
+        let Some((_, smoltcp::socket::Socket::Raw(socket))) =
+            sockets.iter().find(|(handle, _)| *handle == self.handle)
+        else {
+            return interests.ready(true, false) | PollEvents::HUP;
+        };
+        interests.ready(local_ready || socket.can_recv(), socket.can_send())
     }
-    fn poll_wait_queues(&self, interests: u32) -> Vec<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, interests: PollEvents) -> Vec<PollQueue> {
         let mut queues = Vec::new();
-        if interests & 0x001 != 0 {
+        if interests.contains(PollEvents::IN) {
             queues.push(self.read_waiters.clone());
         }
-        if interests & 0x004 != 0
+        if interests.contains(PollEvents::OUT)
             && !queues
                 .iter()
                 .any(|existing| Arc::ptr_eq(existing, &self.write_waiters))
@@ -1197,7 +1134,7 @@ impl File for RawSocket {
         }
     }
 
-    fn write(&self, buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, _flags: OpenFlags) -> Result<usize, Errno> {
         let total_len = buf.len();
         let mut data = vec![0u8; total_len];
         let mut current = 0;

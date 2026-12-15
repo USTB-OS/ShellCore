@@ -413,6 +413,180 @@ fn shm_mapping_regression() -> bool {
     ok && removed == 0
 }
 
+fn descriptor_regression(fd: usize) -> bool {
+    const O_APPEND: usize = 0o2000;
+    const O_NONBLOCK: usize = 0o4000;
+    let fcntl = |fd, cmd, arg| syscall(25, [fd, cmd, arg]);
+    let alias = syscall(23, [fd, 0, 0]);
+    let cloexec = fcntl(fd, 1030, 0);
+    if alias < 0 || cloexec < 0 {
+        return false;
+    }
+    let alias = alias as usize;
+    let cloexec = cloexec as usize;
+    let mut ok = fcntl(alias, 1, 0) == 0 && fcntl(cloexec, 1, 0) == 1;
+    ok &= fcntl(fd, 3, 0) as usize & (0o100 | 0o1000 | 3) == 2;
+    ok &= syscall(24, [fd, alias, 0o2000000]) == alias as isize;
+    ok &= fcntl(alias, 1, 0) == 1 && fcntl(fd, 1, 0) == 0;
+    ok &= fcntl(alias, 4, O_APPEND) == 0 && fcntl(fd, 3, 0) as usize & O_APPEND != 0;
+    let write = |fd, b: &[u8]| syscall(64, [fd, b.as_ptr() as usize, b.len()]);
+    ok &= write(fd, b"a") == 1 && syscall(62, [fd, 0, 0]) == 0 && write(cloexec, b"b") == 1;
+    let mut data = [0u8; 2];
+    ok &= syscall6(67, [fd, data.as_mut_ptr() as usize, 2, 0, 0, 0]) == 2 && data == *b"ab";
+    let child = fork();
+    if child == 0 {
+        exit(if fcntl(alias, 4, O_NONBLOCK) == 0 {
+            0
+        } else {
+            1
+        });
+    }
+    let mut status = -1;
+    ok &= child > 0 && waitpid(child as usize, &mut status) == child && status == 0;
+    ok &= fcntl(fd, 3, 0) as usize & (O_NONBLOCK | O_APPEND) == O_NONBLOCK;
+    let disabled = 0i32;
+    ok &= syscall(29, [cloexec, 0x5421, &disabled as *const i32 as usize]) == 0;
+    ok &= fcntl(alias, 3, 0) as usize & O_NONBLOCK == 0;
+    close(alias);
+    close(cloexec);
+    ok && syscall(46, [fd, 0, 0]) == 0 && syscall(62, [fd, 0, 0]) == 0
+}
+
+fn poll_regression() -> i32 {
+    const IN: u16 = 1;
+    const OUT: u16 = 4;
+    const ERR: u16 = 8;
+    const HUP: u16 = 16;
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: u16,
+        revents: u16,
+    }
+    let timeout = [0usize; 2];
+    let poll = |fd: usize, events: u16| {
+        let mut pfd = PollFd {
+            fd: fd as i32,
+            events,
+            revents: 0,
+        };
+        let n = syscall6(
+            73,
+            [
+                &mut pfd as *mut _ as usize,
+                1,
+                timeout.as_ptr() as usize,
+                0,
+                0,
+                0,
+            ],
+        );
+        (n, pfd.revents)
+    };
+    let mut fds = [0u32; 2];
+    if syscall(SYSCALL_PIPE, [fds.as_mut_ptr() as usize, 0, 0]) != 0 {
+        return 1;
+    }
+    let [rx, tx] = fds.map(|fd| fd as usize);
+    let ep = syscall(20, [0, 0, 0]);
+    if ep < 0 || poll(rx, IN | OUT) != (0, 0) || poll(tx, IN | OUT) != (1, OUT) {
+        return 1;
+    }
+    let ep = ep as usize;
+    let ctl = |op, events| {
+        let ev = [events, 42u64];
+        syscall6(21, [ep, op, rx, ev.as_ptr() as usize, 0, 0])
+    };
+    let wait = || {
+        let mut ev = [0u64; 2];
+        let n = syscall6(22, [ep, ev.as_mut_ptr() as usize, 1, 0, 0, 0]);
+        (n, ev)
+    };
+    if ctl(1, 1 | 1 << 30) != 0 || wait().0 != 0 {
+        return 1;
+    }
+    let child = fork();
+    if child == 0 {
+        close(rx);
+        close(ep);
+        let delay = [0usize, 10_000_000];
+        syscall(101, [delay.as_ptr() as usize, 0, 0]);
+        let n = syscall(64, [tx, b"x".as_ptr() as usize, 1]);
+        close(tx);
+        exit(if n == 1 { 0 } else { 1 });
+    }
+    if child < 0 {
+        return 1;
+    }
+    let mut rfds = 1usize << rx;
+    let limit = [1usize, 0];
+    let ready = syscall6(
+        72,
+        [
+            rx + 1,
+            &mut rfds as *mut _ as usize,
+            0,
+            0,
+            limit.as_ptr() as usize,
+            0,
+        ],
+    );
+    let mut status = -1;
+    if waitpid(child as usize, &mut status) != child || status != 0 || ready != 1 || rfds != 1 << rx
+    {
+        println!("POLL_REGRESSION pselect {} {} {}", ready, rfds, status);
+        return 1;
+    }
+    if poll(rx, IN) != (1, IN) || wait() != (1, [1, 42]) || wait().0 != 0 || ctl(3, 0) != 0 {
+        println!("POLL_REGRESSION oneshot");
+        return 1;
+    }
+    close(tx);
+    let mut byte = [0u8; 1];
+    if poll(rx, IN) != (1, IN | HUP)
+        || wait() != (1, [HUP as u64, 42])
+        || read(rx, &mut byte) != 1
+        || poll(rx, IN) != (1, HUP)
+        || read(rx, &mut byte) != 0
+    {
+        println!("POLL_REGRESSION hangup");
+        return 1;
+    }
+    // With maxevents=1 the second ready descriptor must remain armed.
+    if ctl(2, 0) != 0 {
+        return 1;
+    }
+    let a = syscall(19, [1, 0, 0]);
+    let b = syscall(19, [1, 0, 0]);
+    for fd in [a, b] {
+        let ev = [1u64 | (1 << 30), fd as u64];
+        if fd < 0 || syscall6(21, [ep, 1, fd as usize, ev.as_ptr() as usize, 0, 0]) != 0 {
+            return 1;
+        }
+    }
+    let first = wait();
+    let second = wait();
+    if first.0 != 1 || second.0 != 1 || first.1[1] == second.1[1] || wait().0 != 0 {
+        println!("POLL_REGRESSION maxevents {:?} {:?}", first, second);
+        return 1;
+    }
+    close(a as usize);
+    close(b as usize);
+    close(ep);
+    close(rx);
+    if syscall(SYSCALL_PIPE, [fds.as_mut_ptr() as usize, 0, 0]) != 0 {
+        return 1;
+    }
+    close(fds[0] as usize);
+    let broken = poll(fds[1] as usize, 0);
+    close(fds[1] as usize);
+    if broken != (1, ERR) {
+        return 1;
+    }
+    println!("POLL_REGRESSION pass");
+    0
+}
+
 fn inode_io_regression() -> i32 {
     const AT_FDCWD: usize = (-100isize) as usize;
     let open =
@@ -473,6 +647,10 @@ fn inode_io_regression() -> i32 {
     ];
     if metadata != [-22, -27, 0, 0] {
         println!("INODE_IO_REGRESSION metadata {:?}", metadata);
+        return 1;
+    }
+    if !descriptor_regression(fd) {
+        println!("INODE_IO_REGRESSION descriptor");
         return 1;
     }
     let seeks = [
@@ -643,6 +821,11 @@ fn file_io_regression() -> i32 {
         return 1;
     }
     let fd = uffd as usize;
+    let mut message = [0u8; 24];
+    if syscall(25, [fd, 3, 0]) as usize & O_NONBLOCK == 0 || read(fd, &mut message) != -11 {
+        println!("FILE_IO_REGRESSION userfaultfd nonblock");
+        return 1;
+    }
     let mut api = [0u64; 3];
     let ptr = api.as_mut_ptr() as usize;
     let bad_api = syscall(29, [fd, UFFDIO_API, ptr]);
@@ -702,6 +885,7 @@ fn main() -> i32 {
 
     if inode_io_regression() != 0
         || file_io_regression() != 0
+        || poll_regression() != 0
         || user_access_regression() != 0
         || mapping_query_regression() != 0
         || mremap_zero_copy_regression() != 0

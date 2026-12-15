@@ -12,7 +12,7 @@ pub fn sys_epoll_create1(_flags: i32) -> isize {
         fd,
         Arc::new(EpollFile::new()),
         FdFlags::from_bits_truncate(_flags as usize),
-        0,
+        OpenFlags::RDWR.bits() as usize,
     );
     fd as isize
 }

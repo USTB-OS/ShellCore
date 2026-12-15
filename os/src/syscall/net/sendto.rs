@@ -19,7 +19,10 @@ pub fn sys_sendto(
         return Errno::EBADF.as_isize();
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
-    let nonblock = _flags & 0x40 != 0 || inner.fds[fd].status & 0o4000 != 0;
+    let mut write_flags = crate::fs::OpenFlags::from_bits_truncate(inner.fds[fd].status() as u32);
+    if _flags & 0x40 != 0 {
+        write_flags.insert(crate::fs::OpenFlags::NONBLOCK);
+    }
     drop(inner);
     if let Some(udp_socket) = file.as_any().downcast_ref::<crate::net::socket::UdpSocket>() {
         // Linux/POSIX 允许未显式 bind 的 UDP socket 直接 sendto。此时内核需要
@@ -120,8 +123,8 @@ pub fn sys_sendto(
         let Ok(user_buf) = crate::mm::pin_user_readable(&mm, buf, len) else {
             return Errno::EFAULT.as_isize();
         };
-        let ret = match file.write(user_buf, nonblock) {
-            Err(Errno::EAGAIN) if !nonblock => {
+        let ret = match file.write(user_buf, write_flags) {
+            Err(Errno::EAGAIN) if !write_flags.contains(crate::fs::OpenFlags::NONBLOCK) => {
                 net_poll();
                 suspend_current_and_run_next();
                 continue;

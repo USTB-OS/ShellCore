@@ -227,7 +227,7 @@ use crate::process::scheduler::runqueue::{
 };
 use crate::process::TaskContext;
 use crate::process::{FdFlags, FileDescriptor}; // 引入当前进程获取方法
-use crate::sync::{MPSafeCell, WaitQueue};
+use crate::sync::WaitQueue;
 use crate::syscall::EPOLL_CTL_ADD;
 use crate::syscall::EPOLL_CTL_DEL;
 use crate::syscall::EPOLL_CTL_MOD;
@@ -243,10 +243,6 @@ use alloc::collections::BTreeMap;
 /// 初始值为 0，表示尚未设置
 static TTY_FOREGROUND_PGRP: AtomicI32 = AtomicI32::new(0);
 
-const EPOLLIN: u32 = 0x001;
-const EPOLLERR: u32 = 0x008;
-const EPOLLHUP: u32 = 0x010;
-const EPOLLOUT: u32 = 0x004;
 const EPOLLONESHOT: u32 = 1 << 30;
 const EPOLLET: u32 = 1 << 31;
 
@@ -298,7 +294,7 @@ pub(crate) fn clear_child_tid_and_wake(mm: &MemorySet, clear_child_tid: usize) {
 }
 
 use super::{errno::Errno::*, normalize_leading_dot_path};
-use crate::fs::{open_file, OpenFlags};
+use crate::fs::{open_file, OpenFlags, PollEvents, PollQueue};
 use crate::process::signal::{SignalAltStack, SS_AUTODISARM, SS_DISABLE};
 pub use crate::process::timer::{
     add_posix_timer, delete_posix_timer, get_posix_timer_spec, remove_posix_timer, set_posix_timer,
@@ -381,11 +377,7 @@ pub struct PollFd {
     pub revents: i16, // 内核返回的实际发生的事件
 }
 
-const POLLIN: i16 = 0x001;
-const POLLOUT: i16 = 0x004;
-const POLLERR: i16 = 0x008;
 const POLLNVAL: i16 = 0x020;
-const POLLHUP: i16 = 0x0010;
 
 fn process_group_exists_in_session(pgid: usize, sid: usize) -> bool {
     for pid in list_pids() {
@@ -805,8 +797,8 @@ fn has_interrupting_signal(effective_mask: Option<SignalFlags>) -> bool {
 }
 
 fn append_poll_wait_queue(
-    queues: &mut Vec<Arc<MPSafeCell<WaitQueue>>>,
-    queue: Arc<MPSafeCell<WaitQueue>>,
+    queues: &mut Vec<PollQueue>,
+    queue: PollQueue,
 ) {
     if !queues.iter().any(|existing| Arc::ptr_eq(existing, &queue)) {
         queues.push(queue);
@@ -825,13 +817,13 @@ fn ppoll_collect_ready(
     mm: &MemorySet,
     ufds_ptr: usize,
     nfds: usize,
-) -> Result<(usize, Vec<Arc<MPSafeCell<WaitQueue>>>), isize> {
+) -> Result<(usize, Vec<PollQueue>), isize> {
     let task = current_task().unwrap();
     let files = task.inner_exclusive_access().files.clone();
     let fd_table = files.exclusive_access().fds.clone();
 
     let mut ready_count = 0;
-    let mut wait_sources: Vec<(Arc<dyn File>, u32)> = Vec::new();
+    let mut wait_sources: Vec<(Arc<dyn File>, PollEvents)> = Vec::new();
 
     for index in 0..nfds {
         let Some(pollfd_ptr) = pollfd_user_ptr(ufds_ptr, index) else {
@@ -855,24 +847,13 @@ fn ppoll_collect_ready(
                 continue;
             };
 
-            if file.poll_error() {
-                pollfd.revents |= POLLERR;
-            }
-            if file.poll_hangup() {
-                pollfd.revents |= POLLHUP;
-            }
-            let read_ready = pollfd.events & POLLIN != 0 && file.ready_to_read();
-            if read_ready {
-                pollfd.revents |= POLLIN;
-            }
-            if pollfd.events & POLLOUT != 0 && file.ready_to_write() {
-                pollfd.revents |= POLLOUT;
-            }
+            let interests = PollEvents::from_bits_truncate(pollfd.events as u32);
+            pollfd.revents = file.poll(interests).bits() as i16;
 
             if pollfd.revents != 0 {
                 ready_count += 1;
             } else {
-                wait_sources.push((file.clone(), pollfd.events as u32));
+                wait_sources.push((file.clone(), interests));
             }
         }
 
@@ -896,7 +877,8 @@ fn ppoll_collect_ready(
 
 fn epoll_collect_ready(
     epfd: usize,
-) -> Result<(Vec<EpollEvent>, Vec<Arc<MPSafeCell<WaitQueue>>>), isize> {
+    maxevents: usize,
+) -> Result<(Vec<EpollEvent>, Vec<PollQueue>), isize> {
     let task = current_task().unwrap();
     let files = task.inner_exclusive_access().files.clone();
     let inner = files.exclusive_access();
@@ -906,6 +888,7 @@ fn epoll_collect_ready(
         .get(epfd)
         .and_then(|entry| entry.file.clone())
         .ok_or_else(|| EBADF.as_isize())?;
+    drop(inner);
     let epoll_file = epoll_file_dyn
         .as_any()
         .downcast_ref::<EpollFile>()
@@ -920,10 +903,6 @@ fn epoll_collect_ready(
     let mut oneshot_disabled = epoll_file.oneshot_disabled.lock();
     for (&fd, &event) in list.iter() {
         let requested_events = event.events;
-        if requested_events == 0 {
-            last_ready.remove(&fd);
-            continue;
-        }
         let Some(file) = watched_files.get(&fd) else {
             last_ready.remove(&fd);
             continue;
@@ -933,19 +912,8 @@ fn epoll_collect_ready(
             continue;
         }
 
-        let mut revents = 0;
-        if file.poll_error() {
-            revents |= EPOLLERR;
-        }
-        if file.poll_hangup() {
-            revents |= EPOLLHUP;
-        }
-        if requested_events & EPOLLIN != 0 && file.ready_to_read() {
-            revents |= EPOLLIN;
-        }
-        if requested_events & EPOLLOUT != 0 && file.ready_to_write() {
-            revents |= EPOLLOUT;
-        }
+        let interests = PollEvents::from_bits_truncate(requested_events);
+        let revents = file.poll(interests).bits();
         let is_ready = revents != 0;
         let was_ready = last_ready.contains(&fd);
         let edge_triggered = requested_events & EPOLLET != 0;
@@ -965,6 +933,10 @@ fn epoll_collect_ready(
             if oneshot {
                 oneshot_disabled.insert(fd);
             }
+            // 未放进本次结果的事件必须保留单次通知和边沿状态。
+            if ready_events.len() == maxevents {
+                break;
+            }
         }
     }
 
@@ -973,16 +945,13 @@ fn epoll_collect_ready(
     if ready_events.is_empty() {
         append_poll_wait_queue(&mut wait_queues, epoll_file.waiters.clone());
         for (&fd, &event) in list.iter() {
-            if event.events == 0 {
-                continue;
-            }
             let Some(file) = watched_files.get(&fd) else {
                 continue;
             };
             if file.as_any().is::<EpollFile>() {
                 continue;
             }
-            for queue in file.poll_wait_queues(event.events) {
+            for queue in file.poll_wait_queues(PollEvents::from_bits_truncate(event.events)) {
                 append_poll_wait_queue(&mut wait_queues, queue);
             }
         }
@@ -991,22 +960,19 @@ fn epoll_collect_ready(
     Ok((ready_events, wait_queues))
 }
 
-fn unregister_poll_waiter(queues: &[Arc<MPSafeCell<WaitQueue>>], tid: usize) {
+fn unregister_poll_waiter(queues: &[PollQueue], tid: usize) {
     for queue in queues {
         queue.exclusive_access().remove_by_tid(tid);
     }
 }
 
-/// ppoll mirrors epoll's register-then-recheck protocol, but rechecks the
-/// original pollfd array so each wake observes level-triggered readiness.
-fn block_on_ppoll_queues(
-    mm: &MemorySet,
-    ufds_ptr: usize,
-    nfds: usize,
-    queues: &[Arc<MPSafeCell<WaitQueue>>],
+/// 注册后复查。注册期间的唤醒由 BlockSaving 记录，提前返回也要撤销所有等待。
+fn block_on_poll_queues<T>(
+    queues: &[PollQueue],
     deadline_ns: Option<usize>,
     effective_mask: Option<SignalFlags>,
-) -> Result<Option<usize>, isize> {
+    recheck: impl FnOnce() -> Result<Option<T>, isize>,
+) -> Result<Option<T>, isize> {
     let task = current_task().unwrap();
     let tid = task.gettid();
     let task_cx_ptr = {
@@ -1025,125 +991,21 @@ fn block_on_ppoll_queues(
         queue.exclusive_access().push_back(task.clone());
     }
 
-    match ppoll_collect_ready(mm, ufds_ptr, nfds) {
-        Ok((ready_count, _)) if ready_count > 0 => {
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            let mut inner = task.inner_exclusive_access();
-            inner.state = crate::task::TaskStatus::Running;
-            inner.wake_pending = false;
-            inner.wake_source_cpu = None;
-            Ok(Some(ready_count))
-        }
-        Ok(_) if has_interrupting_signal(effective_mask) => {
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            let mut inner = task.inner_exclusive_access();
-            inner.state = crate::task::TaskStatus::Running;
-            inner.wake_pending = false;
-            inner.wake_source_cpu = None;
-            Ok(None)
-        }
-        Err(errno) => {
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            let mut inner = task.inner_exclusive_access();
-            inner.state = crate::task::TaskStatus::Running;
-            inner.wake_pending = false;
-            inner.wake_source_cpu = None;
-            Err(errno)
-        }
-        Ok(_) => {
-            drop(task);
-            crate::process::schedule(task_cx_ptr);
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            Ok(None)
-        }
-    }
-}
-
-/// Register first, then check readiness one final time before switching away.
-/// A source wake during the registration window sets wake_pending; a state
-/// change just before registration is caught by the final scan.
-fn block_on_epoll_queues(
-    epfd: usize,
-    queues: &[Arc<MPSafeCell<WaitQueue>>],
-    deadline_ns: Option<usize>,
-    effective_mask: Option<SignalFlags>,
-) -> Result<Option<Vec<EpollEvent>>, isize> {
-    let task = current_task().unwrap();
-    let tid = task.gettid();
-    let task_cx_ptr = {
+    let result = recheck();
+    if matches!(result, Ok(None)) && !has_interrupting_signal(effective_mask) {
+        drop(task);
+        crate::process::schedule(task_cx_ptr);
+    } else {
         let mut inner = task.inner_exclusive_access();
-        let ptr = &mut inner.thread.task_ctx as *mut TaskContext;
+        inner.state = crate::task::TaskStatus::Running;
         inner.wake_pending = false;
         inner.wake_source_cpu = None;
-        inner.state = crate::task::TaskStatus::BlockSaving;
-        ptr
-    };
-
-    if let Some(deadline_ns) = deadline_ns {
-        crate::process::scheduler::nanosleep::register_sleep_task(deadline_ns, task.clone());
     }
-    for queue in queues {
-        queue.exclusive_access().push_back(task.clone());
+    if deadline_ns.is_some() {
+        crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
     }
-
-    let recheck = epoll_collect_ready(epfd);
-    match recheck {
-        Ok((ready_events, _)) if !ready_events.is_empty() => {
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            let mut inner = task.inner_exclusive_access();
-            inner.state = crate::task::TaskStatus::Running;
-            inner.wake_pending = false;
-            inner.wake_source_cpu = None;
-            Ok(Some(ready_events))
-        }
-        Ok(_) if has_interrupting_signal(effective_mask) => {
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            let mut inner = task.inner_exclusive_access();
-            inner.state = crate::task::TaskStatus::Running;
-            inner.wake_pending = false;
-            inner.wake_source_cpu = None;
-            // The outer loop observes the pending signal and returns EINTR.
-            Ok(None)
-        }
-        Err(errno) => {
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            let mut inner = task.inner_exclusive_access();
-            inner.state = crate::task::TaskStatus::Running;
-            inner.wake_pending = false;
-            inner.wake_source_cpu = None;
-            Err(errno)
-        }
-        Ok(_) => {
-            drop(task);
-            crate::process::schedule(task_cx_ptr);
-            if deadline_ns.is_some() {
-                crate::process::scheduler::nanosleep::cancel_sleep_task(tid);
-            }
-            unregister_poll_waiter(queues, tid);
-            Ok(None)
-        }
-    }
+    unregister_poll_waiter(queues, tid);
+    result
 }
 
 fn write_epoll_events(
@@ -1195,7 +1057,7 @@ fn epoll_pwait_common(
             return EINTR.as_isize();
         }
 
-        let (ready_events, wait_queues) = match epoll_collect_ready(epfd) {
+        let (ready_events, wait_queues) = match epoll_collect_ready(epfd, maxevents) {
             Ok(result) => result,
             Err(errno) => return errno,
         };
@@ -1208,7 +1070,10 @@ fn epoll_pwait_common(
             }
         }
 
-        match block_on_epoll_queues(epfd, &wait_queues, deadline_ns, effective_mask) {
+        match block_on_poll_queues(&wait_queues, deadline_ns, effective_mask, || {
+            let (events, _) = epoll_collect_ready(epfd, maxevents)?;
+            Ok((!events.is_empty()).then_some(events))
+        }) {
             Ok(Some(ready_events)) => {
                 return write_epoll_events(&mm, events_ptr, maxevents, &ready_events)
             }

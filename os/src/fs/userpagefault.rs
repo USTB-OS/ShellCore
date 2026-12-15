@@ -1,19 +1,23 @@
-use super::*;
+use super::{File, PollEvents, PollQueue, Stat};
+use crate::fs::OpenFlags;
+use crate::mm::{pin_user_readable, pin_user_writable, read_user, write_user, UserBuffer};
+use crate::process::scheduler::wait::block_current_and_run_next_if_mp;
 use crate::process::task::TaskControlBlock;
-use crate::process::{block_current_and_run_next, block_current_and_run_next_if, wake_up_task};
+use crate::process::wake_up_task;
 use crate::sync::WaitQueue;
-use spin::Mutex;
-use crate::mm::{UserBuffer, pin_user_readable, pin_user_writable, read_user, write_user};
+use crate::syscall::errno::Errno;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use spin::Mutex;
 
 // struct uffdio_api { api: u64, features: u64, ioctls: u64 }  → 24 bytes
 // struct uffdio_range { start: u64, len: u64 }                → 16 bytes
 // struct uffdio_register { range(16), mode: u64, ioctls: u64 } → 32 bytes
 // struct uffdio_copy { dst: u64, src: u64, len: u64, mode: u64, copy: i64 } → 40 bytes
 
-const UFFDIO_API: u32      = 0xC018AA3F;
+const UFFDIO_API: u32 = 0xC018AA3F;
 const UFFDIO_REGISTER: u32 = 0xC020AA00;
-const UFFDIO_COPY: u32     = 0xC028AA03;
+const UFFDIO_COPY: u32 = 0xC028AA03;
 
 /// struct uffd_msg (packed, 24 bytes for pagefault event)
 ///   u8  event     = 0x12 (UFFD_EVENT_PAGEFAULT)
@@ -31,19 +35,24 @@ fn fill_uffd_msg_pagefault(buf: UserBuffer, fault_addr: usize) -> usize {
     let len = buf.len().min(UFFD_MSG_SIZE);
     let mut i = 0;
     for byte_ref in buf.into_iter() {
-        if i >= len { break; }
+        if i >= len {
+            break;
+        }
         unsafe {
             *byte_ref = match i {
-                0 => UFFD_EVENT_PAGEFAULT as u8,  // event
-                1..=7 => 0,                         // reserved1, reserved2, reserved3
-                8..=15 => 0,                        // flags (low bytes first)
+                0 => UFFD_EVENT_PAGEFAULT as u8,                          // event
+                1..=7 => 0,  // reserved1, reserved2, reserved3
+                8..=15 => 0, // flags (low bytes first)
                 16..=23 => ((fault_addr as u64) >> ((i - 16) * 8)) as u8, // address (LE)
                 _ => 0,
             };
         }
         i += 1;
     }
-    println!("fill uffd_msg: event=0x{:x}, address=0x{:x}, len={}", UFFD_EVENT_PAGEFAULT, fault_addr, len);
+    println!(
+        "fill uffd_msg: event=0x{:x}, address=0x{:x}, len={}",
+        UFFD_EVENT_PAGEFAULT, fault_addr, len
+    );
     len
 }
 
@@ -53,14 +62,11 @@ pub struct UserPageFaultInfo {
     // 缺页地址
     pub faulting_address: Mutex<usize>,
     // 等待缺页事件的线程们（阻塞在 read(uffd) 上的 handler）
-    pub read_waiters: Mutex<WaitQueue>,
+    pub(crate) read_waiters: PollQueue,
     // 已注册的内存区域
-    pub registered_ranges: Mutex<Vec<(usize, usize)>>,  // (start, len)
-    // 模式，非阻塞或阻塞
-    pub block: bool,
+    pub registered_ranges: Mutex<Vec<(usize, usize)>>, // (start, len)
 }
 impl File for UserPageFaultInfo {
-
     /// the file readable?
     fn readable(&self) -> bool {
         true
@@ -74,22 +80,28 @@ impl File for UserPageFaultInfo {
         if buf.len() < UFFD_MSG_SIZE {
             return Err(Errno::EINVAL);
         }
-        while !self.ready_to_read() {
+        while self.faulting_task.lock().is_none() {
             if nonblock {
                 return Err(Errno::EAGAIN);
             }
             if crate::process::check_pending_signal() {
                 return Err(Errno::EINTR);
             }
-            if block_current_and_run_next_if(&self.read_waiters, || !self.ready_to_read()) {
-                self.read_waiters.lock().remove_by_tid(crate::task::current_task().unwrap().gettid());
+            if block_current_and_run_next_if_mp(&self.read_waiters, || {
+                self.faulting_task.lock().is_none()
+            }) {
+                self.read_waiters
+                    .exclusive_access()
+                    .remove_by_tid(crate::task::current_task().unwrap().gettid());
             }
         }
         // 缺页已发生：读取 faulting_address，构造 uffd_msg 写入用户缓冲区
         let fault_addr = *self.faulting_address.lock();
         Ok(fill_uffd_msg_pagefault(buf, fault_addr))
     }
-    fn write(&self, _buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> { Err(Errno::EBADF) }
+    fn write(&self, _buf: UserBuffer, _flags: OpenFlags) -> Result<usize, Errno> {
+        Err(Errno::EBADF)
+    }
 
     /// get the stat of the file
     fn get_stat(&self) -> super::Stat {
@@ -116,12 +128,16 @@ impl File for UserPageFaultInfo {
         }
     }
     //顶层read直接处理非阻塞读取
-    fn ready_to_read(&self) -> bool {
-        self.faulting_task.lock().is_some()
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        interests.ready(self.faulting_task.lock().is_some(), false)
     }
-    /// Is there space available to write right now?
-    fn ready_to_write(&self) -> bool {
-        self.writable()
+
+    fn poll_wait_queues(&self, interests: PollEvents) -> Vec<PollQueue> {
+        if interests.contains(PollEvents::IN) {
+            alloc::vec![self.read_waiters.clone()]
+        } else {
+            Vec::new()
+        }
     }
 
     fn ioctl(&self, request: u32, argp: usize, mm: &crate::mm::MemorySet) -> Result<usize, Errno> {
@@ -143,7 +159,8 @@ impl File for UserPageFaultInfo {
                 }
                 let ioctls = 1u64 << _UFFDIO_COPY_BIT;
                 write_user(mm, (argp + 24) as *mut u64, ioctls)?;
-                self.registered_ranges.lock()
+                self.registered_ranges
+                    .lock()
                     .push((start as usize, len as usize));
                 Ok(0)
             }
@@ -166,8 +183,7 @@ impl File for UserPageFaultInfo {
                 faulting_mm.mmap(
                     dst as usize,
                     core::cmp::max(len as usize, 4096),
-                    crate::mm::mmap::MMapProt::PROT_READ
-                        | crate::mm::mmap::MMapProt::PROT_WRITE,
+                    crate::mm::mmap::MMapProt::PROT_READ | crate::mm::mmap::MMapProt::PROT_WRITE,
                     crate::mm::mmap::MMapFlags::MAP_ANONYMOUS
                         | crate::mm::mmap::MMapFlags::MAP_PRIVATE
                         | crate::mm::mmap::MMapFlags::MAP_FIXED,
@@ -203,14 +219,13 @@ impl File for UserPageFaultInfo {
 const _UFFDIO_REGISTER_BIT: u8 = 0;
 const _UFFDIO_COPY_BIT: u8 = 3;
 
-impl UserPageFaultInfo{
-    pub fn new(block: bool) -> Self {
+impl UserPageFaultInfo {
+    pub fn new() -> Self {
         Self {
             faulting_task: Mutex::new(None),
             faulting_address: Mutex::new(0),
-            read_waiters: Mutex::new(WaitQueue::new()),
+            read_waiters: Arc::new(crate::sync::MPSafeCell::new(WaitQueue::new())),
             registered_ranges: Mutex::new(Vec::new()),
-            block,
         }
     }
 }

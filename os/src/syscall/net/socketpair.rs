@@ -39,7 +39,7 @@ pub fn sys_socketpair(domain: usize, socket_type: usize, protocol: usize, sv: *m
         }
     };
     let (left, right) = UnixSocket::pair(socket_kind);
-    let status = if (socket_type & SOCK_NONBLOCK) != 0 { SOCK_NONBLOCK } else { 0 };
+    let status = O_RDWR as usize | if (socket_type & SOCK_NONBLOCK) != 0 { SOCK_NONBLOCK } else { 0 };
     let fd_flags = FdFlags::from_bits_truncate(socket_type);
     inner.set_fd(left_fd, Arc::new(left), fd_flags, status);
     inner.set_fd(right_fd, Arc::new(right), fd_flags, status);

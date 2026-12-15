@@ -23,12 +23,12 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
 
-    let status = inner.fds[fd].status;
+    let status = inner.fds[fd].status();
     drop(inner);
     if !file.writable() {
         return EBADF.as_isize();
     }
-    let nonblock = (status & (O_NONBLOCK | O_NDELAY)) != 0;
+    let flags = crate::fs::OpenFlags::from_bits_truncate(status as u32);
     let mut total_written = 0;
     for i in 0..iovcnt {
         let Some(iov_offset) = i.checked_mul(core::mem::size_of::<IoVec>()) else {
@@ -67,7 +67,7 @@ pub fn sys_writev(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
                 };
                 buffer
             };
-            let written = match file.write(user_buffer, nonblock) {
+            let written = match file.write(user_buffer, flags) {
                 Ok(n) => n,
                 Err(err) => return partial_io(total_written, err),
             };

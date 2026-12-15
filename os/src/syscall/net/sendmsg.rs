@@ -12,7 +12,10 @@ pub fn sys_sendmsg(fd: usize, msg_ptr: *const MsgHdr, _flags: i32) -> isize {
         return crate::syscall::errno::Errno::EBADF.as_isize();
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
-    let nonblock = _flags & 0x40 != 0 || inner.fds[fd].status & 0o4000 != 0;
+    let mut write_flags = crate::fs::OpenFlags::from_bits_truncate(inner.fds[fd].status() as u32);
+    if _flags & 0x40 != 0 {
+        write_flags.insert(crate::fs::OpenFlags::NONBLOCK);
+    }
     drop(inner);
     if !file.writable() {
         return crate::syscall::errno::Errno::EBADF.as_isize();
@@ -35,5 +38,5 @@ pub fn sys_sendmsg(fd: usize, msg_ptr: *const MsgHdr, _flags: i32) -> isize {
         };
         buffers.append(pinned);
     }
-    file.write(buffers, nonblock).map_or_else(|err| err.as_isize(), |n| n as isize)
+    file.write(buffers, write_flags).map_or_else(|err| err.as_isize(), |n| n as isize)
 }

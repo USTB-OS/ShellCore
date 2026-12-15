@@ -25,13 +25,11 @@ pub fn sys_dup3(fd: usize, new_fd: usize, flags: usize) -> isize {
     if !ensure_fd_slots(&mut inner, new_fd + 1) {
         return EBADF.as_isize();
     }
-    let file = Arc::clone(inner.fds[fd].file.as_ref().unwrap());
-    let old_status = inner.fds[fd].status;
     let fd_flags = if flags & O_CLOEXEC as usize != 0 {
         FdFlags::CLOEXEC
     } else {
         FdFlags::empty()
     };
-    inner.set_fd(new_fd, file, fd_flags, old_status);
+    inner.fds[new_fd] = inner.fds[fd].duplicate(fd_flags);
     new_fd as isize
 }

@@ -45,14 +45,14 @@ pub fn sys_splice(
         Some(f) => f.clone(),
         None => return EBADF.as_isize(),
     };
-    let fd_in_status = fd_in_entry.status;
+    let fd_in_status = fd_in_entry.status();
 
     let fd_out_entry = &inner.fds[fd_out];
     let file_out = match fd_out_entry.file.as_ref() {
         Some(f) => f.clone(),
         None => return EBADF.as_isize(),
     };
-    let fd_out_status = fd_out_entry.status;
+    let fd_out_status = fd_out_entry.status();
     drop(inner);
 
     if !file_in.readable() || !file_out.writable() {
@@ -117,7 +117,11 @@ pub fn sys_splice(
             let write_buf = unsafe { UserBuffer::from_kernel_slice(&mut kbuf[wrote..read_bytes]) };
             let result = match out_off {
                 Some(off) => file_out.write_at(off, write_buf),
-                None => file_out.write(write_buf, nonblock),
+                None => {
+                    let mut flags = crate::fs::OpenFlags::from_bits_truncate(fd_out_status as u32);
+                    flags.set(crate::fs::OpenFlags::NONBLOCK, nonblock);
+                    file_out.write(write_buf, flags)
+                },
             };
             let n = match result {
                 Ok(0) => break 'transfer,

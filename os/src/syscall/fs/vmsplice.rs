@@ -41,7 +41,7 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
             return EBADF.as_isize();
         }
     };
-    let fd_status = fd_entry.status;
+    let fd_status = fd_entry.status();
     drop(inner);
 
     // vmsplice(..., fd, ...) writes user iov into a pipe.
@@ -83,7 +83,7 @@ pub fn sys_vmsplice(fd: usize, iov: *const IoVec, iovcnt: usize, flags: u32) -> 
 
             // Always perform a one-shot nonblocking write to avoid self-deadlock
             // when producer and consumer progress happen in the same userspace loop.
-            let written = match file.write(user_buffer, true) {
+            let written = match file.write(user_buffer, crate::fs::OpenFlags::NONBLOCK) {
                 Ok(n) => n,
                 Err(err) => return partial_io(total_written, err),
             };

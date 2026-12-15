@@ -1,4 +1,7 @@
 //!Stdin & Stdout
+use crate::fs::OpenFlags;
+use alloc::vec::Vec;
+use crate::fs::{PollEvents, PollQueue};
 use crate::syscall::errno::Errno;
 use super::File;
 use crate::mm::UserBuffer;
@@ -24,19 +27,18 @@ impl File for Stdin {
         true
     }
 
-    fn ready_to_read(&self) -> bool {
-        if STDIN_BUFFERED_CHAR.exclusive_access().is_some() {
-            return true;
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        if !interests.contains(PollEvents::IN) {
+            return PollEvents::empty();
         }
-        // 探测时不回显，回显统一放在 read() 里，保证每个字符只回显一次
-        if let Some(ch) = console_peek_char() {
-            *STDIN_BUFFERED_CHAR.exclusive_access() = Some(ch);
-            return true;
+        let mut buffered = STDIN_BUFFERED_CHAR.exclusive_access();
+        if buffered.is_none() {
+            *buffered = console_peek_char();
         }
-        false
+        interests.ready(buffered.is_some(), false)
     }
 
-    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, _interests: PollEvents) -> Vec<PollQueue> {
         alloc::vec![crate::console::console_input_wait_queue()]
     }
 
@@ -53,7 +55,7 @@ impl File for Stdin {
                 return Err(Errno::EINTR);
             }
 
-            // 优先使用 ready_to_read() 时已缓冲的字符（此时需要补回显）
+            // 优先使用 poll() 时已缓冲的字符（此时需要补回显）
             if let Some(ch) = STDIN_BUFFERED_CHAR.exclusive_access().take() {
                 if crate::console::process_line_discipline(ch) {
                     continue; // Ctrl-C 等控制字符已被消费并发信号，继续等待输入
@@ -82,7 +84,7 @@ impl File for Stdin {
     
     }
 
-    fn write(&self, _user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, _user_buf: UserBuffer, _flags: OpenFlags) -> Result<usize, Errno> {
         Err(Errno::EBADF)
     }
 
@@ -105,7 +107,7 @@ impl File for Stdout {
     fn read(&self, _user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         Err(Errno::EBADF)
     }
-    fn write(&self, user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, user_buf: UserBuffer, _flags: OpenFlags) -> Result<usize, Errno> {
         // Keep one write(2) contiguous on the physical console.  The UART
         // driver serializes individual characters, but that still lets output
         // from concurrent processes interleave at character granularity.
@@ -138,7 +140,7 @@ impl File for Stderr {
     fn read(&self, _user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
         Err(Errno::EBADF)
     }
-    fn write(&self, user_buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, user_buf: UserBuffer, _flags: OpenFlags) -> Result<usize, Errno> {
         // stderr is the same physical console as stdout.  Lock the whole
         // syscall, including all page-spanning UserBuffer segments.
         let _console_lock = crate::console::CONSOLE_LOCK.exclusive_access();

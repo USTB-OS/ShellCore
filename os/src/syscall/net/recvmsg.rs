@@ -12,7 +12,7 @@ pub fn sys_recvmsg(fd: usize, msg_ptr: *mut MsgHdr, _flags: i32) -> isize {
         return crate::syscall::errno::Errno::EBADF.as_isize();
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
-    let fd_status = inner.fds[fd].status;
+    let fd_status = inner.fds[fd].status();
     drop(inner);
 
     let udp = file.as_any().downcast_ref::<UdpSocket>();

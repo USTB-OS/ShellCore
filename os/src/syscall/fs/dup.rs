@@ -21,8 +21,6 @@ pub fn sys_dup(fd: usize) -> isize {
         None => return EMFILE.as_isize(), //
     };
     // warn!("[kernel] sys_dup: new fd allocated: {}", new_fd);
-    let file = Arc::clone(inner.fds[fd].file.as_ref().unwrap());
-    let old_status = inner.fds[fd].status;
-    inner.set_fd(new_fd, file, FdFlags::empty(), old_status);
+    inner.fds[new_fd] = inner.fds[fd].duplicate(FdFlags::empty());
     new_fd as isize
 }

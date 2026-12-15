@@ -219,17 +219,8 @@ pub fn trap_handler() -> ! {
                                 println!("Page fault address 0x{:x} is within a registered UFFD range, handling with UFFD", stval);
                                 *uffd.faulting_address.lock() = stval;
                                 *uffd.faulting_task.lock() = Some(task.clone());
-                                // 唤醒一个阻塞在 read(uffd) 上的 handler 线程
-                                let mut guard = uffd.read_waiters.lock();
-                                if let Some(handler) = guard.pop_front() {
-                                    drop(guard);
-                                    // The reader can still be in BlockSaving.
-                                    // Keep the transition through the normal
-                                    // wake path so the scheduler either records
-                                    // the early wake or performs placement and
-                                    // the remote reschedule notification.
-                                    crate::process::scheduler::runqueue::wake_up_task(handler);
-                                }
+                                // read 和 poll 共享同一队列，所有等待者醒来后复查。
+                                crate::process::scheduler::wait::wake_up_all_mp(&uffd.read_waiters);
                                 uffd_handled = true;
                                 break;
                             }

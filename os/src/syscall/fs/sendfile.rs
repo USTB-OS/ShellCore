@@ -34,8 +34,8 @@ pub fn sys_sendfile(out_fd: usize, in_fd: usize, _offset_ptr: usize, count: usiz
         return ENOSYS.as_isize();
     }
 
-    let read_nonblock = inner.fds[in_fd].status & (O_NONBLOCK | O_NDELAY) != 0;
-    let write_nonblock = inner.fds[out_fd].status & (O_NONBLOCK | O_NDELAY) != 0;
+    let read_nonblock = inner.fds[in_fd].status() & (O_NONBLOCK | O_NDELAY) != 0;
+    let write_flags = crate::fs::OpenFlags::from_bits_truncate(inner.fds[out_fd].status() as u32);
     drop(inner);
 
     // 缓冲区
@@ -59,7 +59,7 @@ pub fn sys_sendfile(out_fd: usize, in_fd: usize, _offset_ptr: usize, count: usiz
             let w_user_buf = unsafe {
                 UserBuffer::from_kernel_slice(&mut buffer[written_so_far..read_bytes])
             };
-            let write_bytes = match out_file.write(w_user_buf, write_nonblock) {
+            let write_bytes = match out_file.write(w_user_buf, write_flags) {
                 Ok(n) => n,
                 Err(err) => return partial_io(total_transferred + written_so_far, err),
             };

@@ -12,7 +12,7 @@ pub fn sys_readv(fd: usize, iov_ptr: usize, iovcnt: usize) -> isize {
         return EBADF.as_isize();
     }
     let file = inner.fds[fd].file.as_ref().unwrap().clone();
-    let nonblock = inner.fds[fd].status & (O_NONBLOCK | O_NDELAY) != 0;
+    let nonblock = inner.fds[fd].status() & (O_NONBLOCK | O_NDELAY) != 0;
     drop(inner);
 
     if !file.readable() {

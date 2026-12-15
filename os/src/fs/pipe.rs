@@ -1,3 +1,6 @@
+use crate::fs::OpenFlags;
+use alloc::vec::Vec;
+use crate::fs::{PollEvents, PollQueue};
 use super::File;
 use crate::mm::{PageSize, UserBuffer};
 use crate::sync::MPSafeCell;
@@ -224,33 +227,21 @@ impl File for Pipe {
     fn writable(&self) -> bool {
         self.writable
     }
-    fn ready_to_read(&self) -> bool {
-        if !self.readable { return false; }
-        let ring_buffer = self.buffer.exclusive_access();
-        // 有数据可读，或者写端全关了（EOF），都算可读就绪
-        ring_buffer.available_read() > 0 || ring_buffer.all_write_ends_closed()
-    }
-    fn ready_to_write(&self) -> bool {
-        if !self.writable { return false; }
-        let ring_buffer = self.buffer.exclusive_access();
-        let space = ring_buffer.available_write();
-        if space == 0 {
-            error!("[kernel] PIPE IS FULL! head={}, tail={}", ring_buffer.head, ring_buffer.tail);
+    fn poll(&self, interests: PollEvents) -> PollEvents {
+        let ring = self.buffer.exclusive_access();
+        let mut events = interests.ready(
+            self.readable && ring.available_read() > 0,
+            self.writable && ring.available_write() > 0,
+        );
+        if self.readable && ring.all_write_ends_closed() {
+            events |= PollEvents::HUP;
         }
-        // 有空间可写，或者读端全关了（BROKEN PIPE），都算可写就绪
-        ring_buffer.available_write() > 0 || ring_buffer.all_read_ends_closed()
-        
-    }
-    fn poll_hangup(&self) -> bool {
-        if self.readable {
-            self.buffer.exclusive_access().all_write_ends_closed()
-        } else if self.writable {
-            self.buffer.exclusive_access().all_read_ends_closed()
-        } else {
-            false
+        if self.writable && ring.all_read_ends_closed() {
+            events |= PollEvents::ERR;
         }
+        events
     }
-    fn poll_wait_queues(&self, _interests: u32) -> alloc::vec::Vec<Arc<MPSafeCell<WaitQueue>>> {
+    fn poll_wait_queues(&self, _interests: PollEvents) -> Vec<PollQueue> {
         if self.readable {
             alloc::vec![self.read_poll_waiters.clone()]
         } else if self.writable {
@@ -299,7 +290,8 @@ impl File for Pipe {
         }
     }
 
-    fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, flags: OpenFlags) -> Result<usize, Errno> {
+        let nonblock = flags.contains(OpenFlags::NONBLOCK);
         if !self.writable { return Err(Errno::EBADF); }
         let len = buf.len();
         let mut bytes = buf.into_iter();

@@ -1,3 +1,6 @@
+use crate::fs::OpenFlags;
+use alloc::vec::Vec;
+use crate::fs::{PollEvents, PollQueue};
 use crate::syscall::errno::Errno;
 use super::{create_file_in_dentry, Dentry, File, OSInode, Pipe, Stat};
 use crate::mm::UserBuffer;
@@ -24,12 +27,17 @@ impl File for NamedPipeDuplex {
 	fn readable(&self) -> bool { true }
 	fn writable(&self) -> bool { true }
 	fn read(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> { self.read_end.read(buf, nonblock) }
-	fn write(&self, buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> { self.write_end.write(buf, nonblock) }
+	fn write(&self, buf: UserBuffer, flags: OpenFlags) -> Result<usize, Errno> { self.write_end.write(buf, flags) }
 
 	fn get_stat(&self) -> Stat { self.read_end.get_stat() }
-	fn ready_to_read(&self) -> bool { self.read_end.ready_to_read() }
-	fn ready_to_write(&self) -> bool { self.write_end.ready_to_write() }
-
+	fn poll(&self, interests: PollEvents) -> PollEvents {
+        self.read_end.poll(interests) | self.write_end.poll(interests)
+    }
+    fn poll_wait_queues(&self, interests: PollEvents) -> Vec<PollQueue> {
+        let mut queues = self.read_end.poll_wait_queues(interests);
+        queues.extend(self.write_end.poll_wait_queues(interests));
+        queues
+    }
 }
 
 fn ensure_named_pipe(ino: u64) -> (Arc<Pipe>, Arc<Pipe>) {

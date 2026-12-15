@@ -14,7 +14,6 @@ use spin::Mutex;
 pub struct OSInode {
     readable: bool,
     writable: bool,
-    append: bool,
     inner: Mutex<OSInodeInner>,
     pub dentry: Arc<Dentry>,
 }
@@ -147,11 +146,10 @@ fn overlay_mounted_dirent_records(
 }
 
 impl OSInode {
-    pub fn new(readable: bool, writable: bool, append: bool, dentry: Arc<Dentry>) -> Self {
+    pub fn new(readable: bool, writable: bool, dentry: Arc<Dentry>) -> Self {
         Self {
             readable,
             writable,
-            append,
             inner: Mutex::new(OSInodeInner {
                 offset: 0,
                 dirent_overlay: None,
@@ -184,11 +182,11 @@ impl File for OSInode {
         Ok(read_len)
     }
 
-    fn write(&self, buf: UserBuffer, _nonblock: bool) -> Result<usize, Errno> {
+    fn write(&self, buf: UserBuffer, flags: OpenFlags) -> Result<usize, Errno> {
         let mut inner = self.inner.lock();
         // O_APPEND 要求每次 write 都从当时的文件末尾开始，而不是只在 open
         // 时设置一次偏移；这样多个追加写入者也不会沿用过期偏移。
-        let offset = if self.append {
+        let offset = if flags.contains(OpenFlags::APPEND) {
             self.inode().get_size()
         } else {
             inner.offset
@@ -412,13 +410,7 @@ impl OpenFlags {
     /// Do not check validity for simplicity
     /// Return (readable, writable)
     pub fn read_write(&self) -> (bool, bool) {
-        if self.is_empty() {
-            (true, false)
-        } else if self.contains(Self::WRONLY) {
-            (false, true)
-        } else {
-            (true, true)
-        }
+        (!self.contains(Self::WRONLY), self.intersects(Self::WRONLY | Self::RDWR))
     }
     pub fn should_create(&self) -> bool {
         self.contains(Self::CREATE)
@@ -461,7 +453,6 @@ pub fn open_file(
     Ok(Arc::new(OSInode::new(
         readable,
         writable,
-        flags.contains(OpenFlags::APPEND),
         target_dentry,
     )))
 }

@@ -137,7 +137,7 @@ pub fn console_kernel_worker() -> ! {
     const CONSOLE_POLL_INTERVAL_US: usize = 50_000;
 
     loop {
-        crate::console::console_poll_input();
+        crate::tty::poll_input();
         sleep_current_for_us(CONSOLE_POLL_INTERVAL_US);
     }
 }

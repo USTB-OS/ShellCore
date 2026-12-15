@@ -35,6 +35,7 @@ use core::sync::atomic::Ordering;
 
 #[macro_use]
 mod console;
+mod tty;
 pub mod arch;
 pub mod drivers;
 pub mod ext4fs;

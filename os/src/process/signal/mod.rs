@@ -14,4 +14,4 @@ mod group;
 pub(super) use group::{notify_parent, terminate_siblings};
 mod control;
 pub(crate) use control::suspend_with_mask;
-pub(crate) use group::send_process_signal;
+pub(crate) use group::{interrupt_group, send_process_signal};

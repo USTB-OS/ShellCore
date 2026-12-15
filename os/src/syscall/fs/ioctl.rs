@@ -38,7 +38,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
                 return ENOTTY.as_isize();
             }
             // 返回全局存储的 termios（ECHO 等标志由它控制）
-            let t = crate::console::get_termios();
+            let t = crate::tty::get_termios();
             let termios = Termios {
                 c_iflag: t.c_iflag,
                 c_oflag: t.c_oflag,
@@ -339,7 +339,7 @@ pub fn sys_ioctl(fd: usize, request: usize, argp: usize) -> isize {
                 return EFAULT.as_isize();
             }
             if let Ok(t) = read_user(&mm, argp as *const Termios) {
-                crate::console::set_termios(crate::console::ConsoleTermios {
+                crate::tty::set_termios(crate::tty::ConsoleTermios {
                     c_iflag: t.c_iflag,
                     c_oflag: t.c_oflag,
                     c_cflag: t.c_cflag,
@@ -532,4 +532,4 @@ pub struct IfReq {
     pub ifru_data: [u8; 24],
 }
 
-use crate::console::{set_tty_foreground_pgrp, tty_foreground_pgrp};
+use crate::tty::{set_tty_foreground_pgrp, tty_foreground_pgrp};

@@ -74,3 +74,23 @@ pub(crate) fn send_process_signal(task: &Arc<TaskStruct>, flag: SignalFlags) {
         wake_up_task(t);
     }
 }
+
+/// 终端中断对每个进程只投递一次，唤醒组内线程重新检查信号。
+pub(crate) fn interrupt_group(target_pgid: usize) {
+    use alloc::collections::BTreeMap;
+    let tasks: alloc::vec::Vec<Arc<TaskStruct>> = crate::process::registry::tasks();
+    let mut targets = BTreeMap::<usize, Arc<TaskStruct>>::new();
+    for task in &tasks {
+        if task.pgid() == target_pgid {
+            targets.entry(task.getpid()).or_insert_with(|| task.clone());
+        }
+    }
+
+    for (tgid, proc) in targets {
+        let sig = proc.signal();
+        sig.exclusive_access().insert_pending(SignalFlags::SIGINT);
+        for task in tasks.iter().filter(|task| task.getpid() == tgid) {
+            wake_up_task(task.clone());
+        }
+    }
+}

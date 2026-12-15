@@ -6,7 +6,7 @@ use alloc::string::String;
 use crate::fs::TmpfsDirInode;
 use crate::mm::UserBuffer;
 use crate::fs::File;
-use crate::console::console_read_char;
+use crate::tty::read_char;
 use crate::task::suspend_current_and_run_next;
 use crate::fs::ino::get_next_ino;
 use spin::Mutex;
@@ -115,7 +115,7 @@ impl VfsInode for TtyInode {
         if buf.is_empty() { return Ok(0); }
         // ICRNL 转换 + ECHO 回显在 console 层完成
         let ch = loop {
-            if let Some(ch) = console_read_char() {
+            if let Some(ch) = read_char() {
                 break ch;
             }
             suspend_current_and_run_next(); // 无输入时挂起

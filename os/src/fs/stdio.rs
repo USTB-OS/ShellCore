@@ -5,15 +5,8 @@ use crate::fs::{PollEvents, PollQueue};
 use crate::syscall::errno::Errno;
 use super::File;
 use crate::mm::UserBuffer;
-use crate::console::{console_peek_char, console_read_char, echo_if_enabled};
 use crate::task::suspend_current_and_run_next;
-use lazy_static::*;
-use crate::sync::{MPSafeCell, WaitQueue};
-use alloc::sync::Arc;
-
-lazy_static! {
-    static ref STDIN_BUFFERED_CHAR: MPSafeCell<Option<u8>> = MPSafeCell::new(None);
-}
+use crate::tty;
 
 /// stdin file for getting chars from console
 pub struct Stdin;
@@ -31,15 +24,11 @@ impl File for Stdin {
         if !interests.contains(PollEvents::IN) {
             return PollEvents::empty();
         }
-        let mut buffered = STDIN_BUFFERED_CHAR.exclusive_access();
-        if buffered.is_none() {
-            *buffered = console_peek_char();
-        }
-        interests.ready(buffered.is_some(), false)
+        interests.ready(tty::readable(), false)
     }
 
     fn poll_wait_queues(&self, _interests: PollEvents) -> Vec<PollQueue> {
-        alloc::vec![crate::console::console_input_wait_queue()]
+        alloc::vec![tty::input_wait_queue()]
     }
 
     fn writable(&self) -> bool {
@@ -48,24 +37,14 @@ impl File for Stdin {
     fn read(&self, user_buf: UserBuffer, nonblock: bool) -> Result<usize, Errno> {
         if user_buf.len() == 0 { return Ok(0); }
         let ch = loop {
-            crate::console::note_stdin_reader();
+            tty::note_stdin_reader();
             // Ctrl-C is process-directed and therefore lives in the shared
             // pending set. Check both shared and thread-local pending signals.
             if crate::process::check_pending_signal() {
                 return Err(Errno::EINTR);
             }
 
-            // 优先使用 poll() 时已缓冲的字符（此时需要补回显）
-            if let Some(ch) = STDIN_BUFFERED_CHAR.exclusive_access().take() {
-                if crate::console::process_line_discipline(ch) {
-                    continue; // Ctrl-C 等控制字符已被消费并发信号，继续等待输入
-                }
-                echo_if_enabled(ch);
-                break ch;
-            }
-
-            // 读取并回显单个字符（ICRNL 转换 + ECHO 回显在 console 层完成）
-            if let Some(ch) = console_read_char() {
+            if let Some(ch) = tty::read_char() {
                 break ch;
             }
             if nonblock { return Err(Errno::EAGAIN); }

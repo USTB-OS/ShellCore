@@ -40,16 +40,17 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
         (cred.euid(), cred.egid())
     };
     let is_readonly = (shmflg & SHM_RDONLY) != 0;
-    let perm_stat = PermStat::new(
+    let permissions = PermStat::new(
         FileMode::from_bits_truncate(shm_perm.mode),
         shm_perm.uid,
         shm_perm.gid,
-    );
+    )
+    .permissions_for(uid, gid);
 
-    if !perm_stat.can_read(uid, gid) {
+    if !permissions.r {
         return EACCES.as_isize();
     }
-    if !is_readonly && !perm_stat.can_write(uid, gid) {
+    if !is_readonly && !permissions.w {
         return EACCES.as_isize();
     }
 

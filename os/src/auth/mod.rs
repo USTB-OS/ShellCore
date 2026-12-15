@@ -1,14 +1,12 @@
 //! 权限管理相关
-use crate::process::current_task;
 use bitflags::bitflags;
-
 
 /// 文件权限信息，Stat的子集
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PermStat {
     pub mode: FileMode,
-    pub uid: u32,      // 文件owner用户
-    pub gid: u32,      // 文件owner组
+    pub uid: u32, // 文件owner用户
+    pub gid: u32, // 文件owner组
 }
 
 impl PermStat {
@@ -25,51 +23,26 @@ impl PermStat {
     pub fn set_mode(&mut self, mode: FileMode) {
         self.mode = mode;
     }
-    /// 获取当前用户对目标文件的权限集合
-    pub fn current_perm_set(&self) -> PermSet {
-        let task = current_task().unwrap();
-        let cred = task.cred();
-        let (uid, gid) = {
-            let cred = cred.exclusive_access();
-            (cred.fsuid(), cred.fsgid())
+    /// 由调用方选择真实、有效或文件系统身份。只匹配一组权限位。
+    pub fn permissions_for(&self, uid: u32, gid: u32) -> PermSet {
+        let mode = self.mode.bits();
+        let bits = if uid == 0 {
+            if self.mode.is_regular_file() && mode & 0o111 == 0 {
+                0o6
+            } else {
+                0o7
+            }
+        } else if uid == self.uid {
+            mode >> 6
+        } else if gid == self.gid {
+            mode >> 3
+        } else {
+            mode
         };
         PermSet {
-            w: self.can_write(uid, gid),
-            r: self.can_read(uid, gid),
-            x: self.can_execute(uid, gid),
-        }
-    }
-    pub fn can_read(&self, uid: u32, gid: u32) -> bool {
-        if uid == 0 { // root用户有全部权限，跳过鉴权
-            true
-        } else if self.uid == uid {
-            self.mode.contains(FileMode::U_READ)
-        } else if self.gid == gid {
-            self.mode.contains(FileMode::G_READ)
-        } else {
-            self.mode.contains(FileMode::O_READ)
-        }
-    }
-    pub fn can_write(&self, uid: u32, gid: u32) -> bool {
-        if uid == 0 { // root用户有全部权限，跳过鉴权
-            true
-        } else if self.uid == uid {
-            self.mode.contains(FileMode::U_WRITE)
-        } else if self.gid == gid {
-            self.mode.contains(FileMode::G_WRITE)
-        } else {
-            self.mode.contains(FileMode::O_WRITE)
-        }
-    }
-    pub fn can_execute(&self, uid: u32, gid: u32) -> bool {
-        if uid == 0 { // root用户有全部权限，跳过鉴权
-            true
-        } else if self.uid == uid {
-            self.mode.contains(FileMode::U_EXECUTE)
-        } else if self.gid == gid {
-            self.mode.contains(FileMode::G_EXECUTE)
-        } else {
-            self.mode.contains(FileMode::O_EXECUTE)
+            r: bits & 4 != 0,
+            w: bits & 2 != 0,
+            x: bits & 1 != 0,
         }
     }
 }

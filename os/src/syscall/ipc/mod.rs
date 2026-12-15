@@ -21,7 +21,7 @@ pub use shmdt::sys_shmdt;
 pub use shmget::sys_shmget;
 
 use crate::{
-    auth::{FileMode, PermSet, PermStat},
+    auth::{FileMode, PermStat},
     ipc::{msg::*, shm::*, namespace::*, IpcPerm},
     mm::{mmap, pin_user_readable, pin_user_writable, read_user, write_user},
     process::current_user_mm,
@@ -39,13 +39,13 @@ fn ipc_owner_check(perm: &IpcPerm, uid: u32) -> bool {
 /// 写入权检查
 fn ipc_write_check(perm: &IpcPerm, uid: u32, gid: u32) -> bool {
     PermStat::new(FileMode::from_bits_truncate(perm.mode), perm.uid, perm.gid)
-        .can_write(uid, gid)
+        .permissions_for(uid, gid).w
 }
 
 /// 读取权检查
 fn ipc_read_check(perm: &IpcPerm, uid: u32, gid: u32) -> bool {
     PermStat::new(FileMode::from_bits_truncate(perm.mode), perm.uid, perm.gid)
-        .can_read(uid, gid)
+        .permissions_for(uid, gid).r
 }
 
 //

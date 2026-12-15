@@ -35,12 +35,14 @@ pub fn sys_shmget(key: i32, size: usize, flags: i32) -> isize {
         }
         // 权限检查
         let perm = shm.get_perm();
-        let perm_stat = PermStat::new(FileMode::from_bits_truncate(perm.mode), perm.uid, perm.gid);
+        let permissions =
+            PermStat::new(FileMode::from_bits_truncate(perm.mode), perm.uid, perm.gid)
+                .permissions_for(uid, gid);
 
-        if ipc_flags.contains(ShmFlags::SHM_RD) && !perm_stat.can_read(uid, gid) {
+        if ipc_flags.contains(ShmFlags::SHM_RD) && !permissions.r {
             return EACCES.as_isize();
         }
-        if ipc_flags.contains(ShmFlags::SHM_WR) && !perm_stat.can_write(uid, gid) {
+        if ipc_flags.contains(ShmFlags::SHM_WR) && !permissions.w {
             return EACCES.as_isize();
         }
         // 成功找到段，返回id

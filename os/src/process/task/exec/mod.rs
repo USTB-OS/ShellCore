@@ -110,7 +110,7 @@ impl TaskStruct {
         {
             let stat = app_inode.inode().get_stat();
             let is_dir = (stat.mode & 0o170000) == 0o040000;
-            let can_exec = stat.permissions().can_execute(uid, gid);
+            let can_exec = stat.permissions().permissions_for(uid, gid).x;
             if is_dir || !can_exec {
                 warn!(
                     "[kernel] sys_exec: target '{}' is not executable (is_dir={}, mode={:#o})",
@@ -147,7 +147,7 @@ impl TaskStruct {
             executable_path = inode.get_dentry().get_full_path();
             let stat = inode.inode().get_stat();
             let is_dir = (stat.mode & 0o170000) == 0o040000;
-            if is_dir || !stat.permissions().can_execute(uid, gid) {
+            if is_dir || !stat.permissions().permissions_for(uid, gid).x {
                 warn!(
                     "[kernel] sys_exec: script interpreter '{}' is not executable",
                     interpreter

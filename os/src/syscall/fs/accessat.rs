@@ -1,6 +1,11 @@
 use super::*;
 
-pub fn sys_accessat(dirfd: isize, path: *const u8, mode: u32, _flags: u32) -> isize {
+pub fn sys_accessat(dirfd: isize, path: *const u8, mode: u32, flags: u32) -> isize {
+    const AT_EACCESS: u32 = 0x200;
+    const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+    if mode & !7 != 0 {
+        return EINVAL.as_isize();
+    }
     let task = current_task().unwrap();
     let mm = current_user_mm();
     let path_str = match read_path(&mm, path) {
@@ -15,7 +20,7 @@ pub fn sys_accessat(dirfd: isize, path: *const u8, mode: u32, _flags: u32) -> is
         mode
     );
 
-    let entry = match lookup_at(dirfd, &path_str, _flags & 0x100 == 0) {
+    let entry = match lookup_at(dirfd, &path_str, flags & AT_SYMLINK_NOFOLLOW == 0) {
         Ok(value) => value,
         Err(err) => return err.as_isize(),
     };
@@ -23,15 +28,20 @@ pub fn sys_accessat(dirfd: isize, path: *const u8, mode: u32, _flags: u32) -> is
         return 0;
     }
     let stat = entry.inode.get_stat();
-    let file_mode = stat.mode & 0o777;
-    if (mode & 4) != 0 && (file_mode & 0o444) == 0 {
-        return EACCES.as_isize();
-    }
-
-    if (mode & 2) != 0 && (file_mode & 0o222) == 0 {
-        return EACCES.as_isize();
-    }
-    if (mode & 1) != 0 && (file_mode & 0o111) == 0 {
+    let cred = task.cred();
+    let (uid, gid) = {
+        let cred = cred.exclusive_access();
+        if flags & AT_EACCESS != 0 {
+            (cred.euid(), cred.egid())
+        } else {
+            (cred.uid(), cred.gid())
+        }
+    };
+    let allowed = stat.permissions().permissions_for(uid, gid);
+    if (mode & 4 != 0 && !allowed.r)
+        || (mode & 2 != 0 && !allowed.w)
+        || (mode & 1 != 0 && !allowed.x)
+    {
         return EACCES.as_isize();
     }
     0

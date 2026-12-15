@@ -73,10 +73,7 @@ pub fn sys_connect(fd: usize, addr: *const u8, addrlen: u32) -> isize {
             | crate::task::SignalFlags::SIGKILL;
         let mut previous_state = smoltcp::socket::tcp::State::SynSent;
         loop {
-            let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-            let smol_socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(tcp_socket.handle);
-            let state = smol_socket.state();
-            drop(sockets);
+            let state = tcp_socket.state();
             if state != previous_state {
                 warn!(
                     "[net/connect] pid={} fd={} local={:?} remote={} {:?}->{:?}",

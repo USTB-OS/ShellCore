@@ -42,9 +42,7 @@ pub fn sys_getsockname(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         if let Some(p) = *port_lock {
             port = p;
         } else {
-            let sockets = crate::net::SOCKET_SET.exclusive_access();
-            let udp_sock = sockets.get::<smoltcp::socket::udp::Socket>(socket.handle);
-            let ep = udp_sock.endpoint();
+            let ep = socket.local_endpoint();
             port = ep.port;
             if let Some(smoltcp::wire::IpAddress::Ipv4(v4)) = ep.addr {
                 ip = v4.0;

@@ -148,7 +148,7 @@ impl SocketWaitQueue {
     }
 }
 lazy_static! {
-    pub static ref SOCKET_SET: MPSafeCell<SocketSet<'static>> = MPSafeCell::new(SocketSet::new(vec![]));
+    static ref SOCKET_SET: MPSafeCell<SocketSet<'static>> = MPSafeCell::new(SocketSet::new(vec![]));
     // 原本是 Arc<Mutex<WaitQueue>>，现在统一改为 Arc<MPSafeCell<WaitQueue>>
     pub static ref SOCKET_WAIT_QUEUES: Mutex<BTreeMap<SocketHandle, SocketWaitQueue>> = Mutex::new(BTreeMap::new());
     /// 用户态最后一个文件引用关闭、但仍需完成 TCP FIN 握手的 socket。

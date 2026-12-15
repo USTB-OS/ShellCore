@@ -23,15 +23,8 @@ pub fn sys_listen(fd: usize, backlog: i32) -> isize {
             new_port
         };
         drop(port_lock);
-        // 获取 smoltcp 内部的 socket，并真正listen
-        let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-        let smol_socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(socket.handle);
-        // smoltcp 会在此刻将状态机切换为 Listen
-        match smol_socket.listen(port) {
-           Ok(_) => {
-            // add_backlog_listener 会自行获取 SOCKET_SET；这里必须先释放，
-            // 否则 syscall 201 会在同一 hart 上递归申请非可重入锁而死锁。
-            drop(sockets);
+        match socket.listen(port) {
+            Ok(()) => {
                 socket.is_listener.store(true, Ordering::SeqCst);
                 let slot_count = backlog.max(1).min(32) as usize;
                 for _ in 1..slot_count {

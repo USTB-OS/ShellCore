@@ -26,22 +26,12 @@ pub fn sys_getpeername(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
     let mut ip: [u8; 4] = [0, 0, 0, 0];
     // 向下转型为 TcpSocket
     if let Some(socket) = file.as_any().downcast_ref::<TcpSocket>() {
-        // 通过 smoltcp 锁结构，拿到套接字状态
-        let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-        let tcp_sock = sockets.get_mut::<smoltcp::socket::tcp::Socket>(socket.handle);
-        // 只有在状态是已经建立连接、或是正在关闭（说明曾经连接过）时，才有对端信息
-        if tcp_sock.is_active() || tcp_sock.state() != smoltcp::socket::tcp::State::Closed {
-            // 获取远端（对端）的端点信息
-            let remote_endpoint = tcp_sock.remote_endpoint();
-            // 提取对端的端口号
-            port = remote_endpoint.unwrap().port;
-            // 提取对端的 IPv4 地址
-         let smoltcp::wire::IpAddress::Ipv4(v4) = remote_endpoint.unwrap().addr ;
-
-        } else {
-            // Socket 没处于活跃连接状态，直接返回 ENOTCONN
-            return crate::syscall::errno::Errno::ENOTCONN.as_isize();
-        }
+        let Some(endpoint) = socket.remote_endpoint() else {
+            return ENOTCONN.as_isize();
+        };
+        port = endpoint.port;
+        let smoltcp::wire::IpAddress::Ipv4(v4) = endpoint.addr;
+        ip = v4.0;
         // 统一组装 sockaddr_in 并写入用户态
         let mut sockaddr_bytes = [0u8; 16];
         sockaddr_bytes[0..2].copy_from_slice(&family.to_ne_bytes());

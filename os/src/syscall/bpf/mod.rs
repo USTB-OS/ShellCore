@@ -618,11 +618,16 @@ fn bpf_prog_load(mm: &MemorySet, attr: *const u8, size: usize) -> Result<isize, 
     }
 }
 
-pub fn is_socket_filter_prog_fd(fd: usize) -> bool {
-    matches!(get_bpf_prog(fd), Ok(prog) if prog.prog_type == BPF_PROG_TYPE_SOCKET_FILTER)
+impl crate::net::socket::SocketFilter for BpfProgHandle {
+    fn run(&self) -> Result<isize, Errno> {
+        self.deref().run()
+    }
 }
 
-pub fn run_socket_filter_program(fd: usize) -> Result<isize, Errno> {
+pub(super) fn socket_filter(fd: usize) -> Result<Arc<dyn crate::net::socket::SocketFilter>, Errno> {
     let prog = get_bpf_prog(fd)?;
-    prog.run()
+    if prog.prog_type != BPF_PROG_TYPE_SOCKET_FILTER {
+        return Err(Errno::EBADF);
+    }
+    Ok(Arc::new(prog))
 }

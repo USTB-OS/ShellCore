@@ -39,29 +39,11 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         }
         loop {
             crate::net::net_poll();
-            let mut is_established = false;
-            let state;
-            {
-                let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-                let mut handles = alloc::vec![orig_socket.handle];
-                handles.extend(orig_socket.backlog_handles.lock().iter().copied());
-                let mut observed_state = State::Listen;
-                for handle in handles {
-                    let smol_socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
-                    observed_state = smol_socket.state();
-                    if matches!(observed_state, State::Established | State::SynReceived | State::CloseWait) {
-                        is_established = true;
-                        accepted_handle = handle;
-                        if let Some(ep) = smol_socket.local_endpoint() {
-                            local_port = ep.port;
-                        }
-                        remote_ep = smol_socket.remote_endpoint();
-                        break;
-                    }
-                }
-                state = observed_state;
-            }
-            if is_established {
+            let (state, connection) = orig_socket.pending_connection();
+            if let Some((handle, port, peer)) = connection {
+                accepted_handle = handle;
+                local_port = port;
+                remote_ep = peer;
                 warn!(
                     "[kernel] sys_accept: pid={} fd={} connection ready after {} ms, state={:?}",
                     task.getpid(),
@@ -119,10 +101,7 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
                 core::mem::swap(&mut *old_backlog, &mut *new_backlog);
             }
             if local_port != 0 {
-                let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-                let _ = sockets
-                    .get_mut::<smoltcp::socket::tcp::Socket>(new_listener.handle)
-                    .listen(local_port);
+                let _ = new_listener.listen(local_port);
             }
             new_listener.is_listener.store(true, Ordering::SeqCst);
             *new_listener.local_port.lock() = Some(local_port);

@@ -1,7 +1,7 @@
 // os/src/net/netlink.rs  Netlink 协议族实现)
 use crate::fs::OpenFlags;
 use crate::fs::{PollEvents, PollQueue};
-use crate::syscall::errno::Errno;
+use crate::errno::Errno;
 use crate::fs::{File, Stat};
 use crate::drivers::net::{EthernetDevice, NET_DEVICE};
 use crate::mm::UserBuffer;

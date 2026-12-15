@@ -12,14 +12,8 @@ pub fn sys_shutdown(fd: usize, how: i32) -> isize {
 
     if let Some(tcp_wrapper) = file.as_any().downcast_ref::<crate::net::socket::TcpSocket>() {
         if how == 1 || how == 2 {
-            let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-            let socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(tcp_wrapper.handle);
-            socket.close();
-            drop(sockets);
+            tcp_wrapper.disconnect();
             net_poll();
-            let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-            let socket = sockets.get_mut::<smoltcp::socket::tcp::Socket>(tcp_wrapper.handle);
-            drop(sockets);
         }
     } else if let Some(_udp_wrapper) = file.as_any().downcast_ref::<crate::net::socket::UdpSocket>() {
     } else {

@@ -75,11 +75,11 @@ pub fn sys_setsockopt(
         } else {
             return Errno::EFAULT.as_isize();
         };
-        if prog_fd < 0 || !crate::syscall::bpf::is_socket_filter_prog_fd(prog_fd as usize) {
+        let Ok(filter) = crate::syscall::bpf::socket_filter(prog_fd as usize) else {
             return Errno::EBADF.as_isize();
-        }
+        };
         if let Some(socket) = file.as_any().downcast_ref::<UnixSocket>() {
-            socket.attach_bpf(prog_fd as usize);
+            socket.attach_filter(filter);
             return 0;
         }
     }

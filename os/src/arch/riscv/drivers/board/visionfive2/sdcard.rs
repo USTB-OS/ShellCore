@@ -1,4 +1,4 @@
-use crate::ext4fs::*;
+use crate::drivers::block::{BlockDevice, BLOCK_SZ};
 use core::hint::spin_loop;
 use core::ptr::{read_volatile, write_volatile};
 const SDIO1_BASE: usize = 0x1602_0000 | crate::arch::config::UNCACHED_KERNEL_BASE;
@@ -791,7 +791,7 @@ impl SdBlockDevice {
 const SECTOR_SIZE: usize = 512;
 const SECTORS_PER_BLOCK: usize = BLOCK_SZ / SECTOR_SIZE;
 impl BlockDevice for SdBlockDevice {
-    fn raw_read_block(&self, block_id: usize, buf: &mut [u8]) {
+    fn raw_read_block(&self, block_id: usize, buf: &mut [u8]) -> Result<(),crate::errno::Errno> {
         assert_eq!(buf.len(), BLOCK_SZ, "SD raw block read requires 4096 bytes");
 
         let first_sector = self.partition_start_sector + block_id as u64 * SECTORS_PER_BLOCK as u64;
@@ -805,18 +805,12 @@ impl BlockDevice for SdBlockDevice {
             let sector_buf: &mut [u8; SECTOR_SIZE] = (&mut buf[begin..end]).try_into().unwrap();
 
             card.read_sector(first_sector + index as u64, sector_buf)
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "[sd] block read failed: block={}, sector={}, error={:?}",
-                        block_id,
-                        first_sector + index as u64,
-                        error,
-                    )
-                });
+                .map_err(|_| crate::errno::Errno::EIO)?;
         }
+        Ok(())
     }
 
-    fn raw_write_block(&self, block_id: usize, buf: &[u8]) {
+    fn raw_write_block(&self, block_id: usize, buf: &[u8]) -> Result<(),crate::errno::Errno> {
         assert_eq!(
             buf.len(),
             BLOCK_SZ,
@@ -832,36 +826,12 @@ impl BlockDevice for SdBlockDevice {
             let sector_buf: &[u8; SECTOR_SIZE] = (&buf[begin..end]).try_into().unwrap();
 
             card.write_sector(first_sector + index as u64, sector_buf)
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "[sd] block write failed: block={}, sector={}, error={:?}",
-                        block_id,
-                        first_sector + index as u64,
-                        error,
-                    )
-                });
+                .map_err(|_| crate::errno::Errno::EIO)?;
         }
+        Ok(())
     }
 
-    fn read_block(&self, block_id: usize, buf: &mut [u8]) {
-        assert!(buf.len() <= BLOCK_SZ);
 
-        let cache = get_block_cache(block_id, BLOCK_DEVICE.clone());
-
-        let cache = cache.lock();
-        let data: &[u8; BLOCK_SZ] = cache.get_ref(0);
-
-        buf.copy_from_slice(&data[..buf.len()]);
-    }
-
-    fn write_block(&self, block_id: usize, buf: &[u8]) {
-        assert!(buf.len() <= BLOCK_SZ);
-
-        let cache = get_block_cache(block_id, BLOCK_DEVICE.clone());
-        cache.lock().modify(0, |data: &mut [u8; BLOCK_SZ]| {
-            data[..buf.len()].copy_from_slice(buf);
-        });
-    }
 }
 fn update_card_clock() -> Result<(), SdError> {
     wait_cmd_idle()?;

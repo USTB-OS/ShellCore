@@ -12,7 +12,7 @@ use crate::{
         config::{PAGE_SIZE, SATA_AHCI_MMIO_PA, UNCACHED_KERNEL_BASE},
         dma_barriar,
         timer::get_time_ms,
-    }, drivers::dma::{DmaBuffer, DMA_MEMORY}, ext4fs::BLOCK_SZ, mm::PhysAddr
+    }, drivers::dma::{DmaBuffer, DMA_MEMORY}, drivers::block::BLOCK_SZ, mm::PhysAddr
 };
 use lazy_static::lazy_static;
 

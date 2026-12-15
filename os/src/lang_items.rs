@@ -35,7 +35,7 @@ fn panic(info: &PanicInfo) -> ! {
     #[cfg(not(debug_assertions))]
     {
         println!("syncing disks...");
-        crate::ext4fs::block_cache_sync_all();
+        let _ = crate::drivers::block::cache::sync_shared_page_cache();
         println!("shutting down...");
         shutdown();
         loop {

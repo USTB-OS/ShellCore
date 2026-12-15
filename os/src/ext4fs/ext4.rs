@@ -286,7 +286,7 @@ impl Ext4FS {
             }
             visited[visited_len] = child;
             visited_len += 1;
-            self.block_dev.raw_read_block(child, &mut node);
+            self.block_dev.raw_read_block(child, &mut node).map_err(|_| "journal block read failed")?;
             node_len = BLOCK_SZ;
             parent_depth = Some(depth);
         }
@@ -309,7 +309,7 @@ impl Ext4FS {
             changed
         };
         if changed {
-            cache.sync();
+            cache.sync().map_err(|_| "journal writeback failed")?;
         }
         Ok(changed)
     }
@@ -334,7 +334,7 @@ impl Ext4FS {
                 block.state = crate::drivers::block::cache::CacheState::Dirty;
             }
         }
-        cache.sync();
+        if cache.sync().is_err() { error!("cannot persist ext4 recovery state"); return; }
         self.superblock.clear_needs_recovery();
         self.superblock.mark_recovery_discarded();
     }
@@ -1041,7 +1041,7 @@ impl Ext4FS {
         // 物理块已释放：作废并丢弃它的缓存，不回写。
         // 否则旧文件的数据会留在缓存里，重新分配后新所有者会读到旧数据，
         // 脏缓存还可能把旧数据写回磁盘。
-        invalidate_block_cache(block_id as usize);
+        invalidate_block_cache(&self.block_dev,block_id as usize);
     }
 
     /// Update the per-group directory count when a directory inode is linked

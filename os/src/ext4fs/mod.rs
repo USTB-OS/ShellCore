@@ -5,19 +5,16 @@ pub mod ext4;
 pub mod vfs;
 pub mod ext4_dir_entry;
 pub mod checksum;
-pub use crate::drivers::block::*;
+use crate::drivers::block::{BlockDevice,BLOCK_SZ,cache::{get_block_cache,invalidate_block_cache}};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use alloc::sync::Arc;
 
-pub use block_dev::BlockDevice;
 pub use superblock::{Ext4SuperBlock, Ext4SuperBlockDisk};
 pub use blockgroup::{Ext4GroupDescDisk, Ext4Group};
-pub use cache::{block_cache_sync_all, get_block_cache, invalidate_block_cache};
 pub use ext4::Ext4FS;
 pub use crate::ext4fs::ext4inode::{Ext4InodeDisk, Ext4Inode};
 
-pub const BLOCK_SZ: usize = 4096;
 
 /// 下面三个辅助函数基于以前显式访问块缓存时的实现修改而来，
 /// 保留的目的是不大幅改动上层代码的同时，让所有块设备访问都经过块缓存

@@ -10,7 +10,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use crate::sync::MPSafeCell;
 use crate::fs::{File, OSInode, VfsInode, TimeSpec, ROOT_DENTRY};
-use crate::ext4fs::BlockDevice;
+use crate::drivers::block::BlockDevice;
 use crate::ext4fs::ext4::Ext4FS;
 use crate::mm::UserBuffer;
 use crate::fs::get_next_ino;
@@ -110,26 +110,17 @@ pub struct LoopDevice {
 }
 
 impl BlockDevice for LoopDevice {
-    fn read_block(&self, block_id: usize, buf: &mut [u8]) {
-        self.raw_read_block(block_id, buf);
-    }
-    fn write_block(&self, block_id: usize, buf: &[u8]) {
-        self.raw_write_block(block_id, buf);
-    }
-    fn raw_read_block(&self, block_id: usize, buf: &mut [u8]) {
+    fn raw_read_block(&self, block_id: usize, buf: &mut [u8]) -> Result<(),crate::errno::Errno> {
         let result = block_id.checked_mul(buf.len()).ok_or(Errno::EFBIG)
             .and_then(|offset| self.read_at(offset, buf));
-        if result != Ok(buf.len()) {
-            error!("loop block read failed: {:?}", result);
-            buf.fill(0);
-        }
+        if result? != buf.len() { return Err(Errno::EIO); }
+        Ok(())
     }
-    fn raw_write_block(&self, block_id: usize, buf: &[u8]) {
+    fn raw_write_block(&self, block_id: usize, buf: &[u8]) -> Result<(),crate::errno::Errno> {
         let result = block_id.checked_mul(buf.len()).ok_or(Errno::EFBIG)
             .and_then(|offset| self.write_at(offset, buf));
-        if result != Ok(buf.len()) {
-            error!("loop block write failed: {:?}", result);
-        }
+        if result? != buf.len() { return Err(Errno::EIO); }
+        Ok(())
     }
 }
 

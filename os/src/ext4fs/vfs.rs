@@ -45,7 +45,7 @@ impl Ext4Inode {
         // symlink can still be growing into a block-backed target here, so do
         // not reject it based on its pre-write on-disk size.
         if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER
-            .get_cached_file_page(self.inode_id as u64, logical_block)
+            .get_cached_file_page(&self.fs.block_dev, self.inode_id as u64, logical_block)
         {
             return Ok(cache);
         }
@@ -118,7 +118,7 @@ impl VfsInode for Ext4Inode {
 
             let cache_manager = &crate::fs::SHARED_PAGE_CACHE_MANAGER;
             let cache = if let Some(cache) =
-                cache_manager.get_cached_file_page(self.inode_id as u64, page_idx)
+                cache_manager.get_cached_file_page(&self.fs.block_dev, self.inode_id as u64, page_idx)
             {
                 cache
             } else {
@@ -710,7 +710,9 @@ impl InodeDirectory for Ext4Inode {
 
 impl InodePages for Ext4Inode {
     fn write_back_page(&self, page: usize) {
-        crate::fs::SHARED_PAGE_CACHE_MANAGER.write_back_page_cache(self.ino(), page);
+        if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER.get_cached_file_page(&self.fs.block_dev, self.ino(), page) {
+            if let Err(e) = cache.sync() { error!("ext4 page writeback: {:?}",e); }
+        }
     }
 
 
@@ -723,7 +725,7 @@ impl InodePages for Ext4Inode {
     ) -> Result<Option<Arc<crate::fs::PageCache>>, Errno> {
         let _block_map_guard = self.block_map_lock.lock();
         if let Some(cache) = crate::fs::SHARED_PAGE_CACHE_MANAGER
-            .get_cached_file_page(self.inode_id as u64, logical_block)
+            .get_cached_file_page(&self.fs.block_dev, self.inode_id as u64, logical_block)
         {
             return Ok(Some(cache));
         }

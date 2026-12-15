@@ -3,7 +3,7 @@
 mod dwmac;
 mod sdcard;
 
-use crate::ext4fs::BlockDevice;
+use crate::drivers::block::BlockDevice;
 use sdcard::SdBlockDevice;
 use crate::sync::MPSafeCell;
 use alloc::sync::Arc;

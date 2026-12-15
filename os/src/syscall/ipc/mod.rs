@@ -20,59 +20,17 @@ pub use shmctl::sys_shmctl;
 pub use shmdt::sys_shmdt;
 pub use shmget::sys_shmget;
 
+use super::*;
 use crate::{
-    auth::{FileMode, PermStat},
-    ipc::{msg::*, shm::*, namespace::*, IpcPerm},
+    ipc::{msg::*, namespace::*, shm::ShmidDs},
     mm::{mmap, pin_user_readable, pin_user_writable, read_user, write_user},
     process::current_user_mm,
 };
-use super::*;
-use Errno::*;
-use bitflags::bitflags;
 use alloc::vec;
+use Errno::*;
 
-/// 调用者是否为队列所有者或root
-fn ipc_owner_check(perm: &IpcPerm, uid: u32) -> bool {
-    uid == 0 || uid == perm.uid || uid == perm.cuid
+fn effective_ids() -> (u32, u32) {
+    let cred = current_task().unwrap().cred();
+    let cred = cred.exclusive_access();
+    (cred.euid(), cred.egid())
 }
-
-/// 写入权检查
-fn ipc_write_check(perm: &IpcPerm, uid: u32, gid: u32) -> bool {
-    PermStat::new(FileMode::from_bits_truncate(perm.mode), perm.uid, perm.gid)
-        .permissions_for(uid, gid).w
-}
-
-/// 读取权检查
-fn ipc_read_check(perm: &IpcPerm, uid: u32, gid: u32) -> bool {
-    PermStat::new(FileMode::from_bits_truncate(perm.mode), perm.uid, perm.gid)
-        .permissions_for(uid, gid).r
-}
-
-//
-// msg相关
-//
-
-/// msgget 标志解析
-fn msgget_flags_from(msgflg: usize) -> (MsgGetFlags, u16) {
-    let mode = (msgflg & 0o777) as u16;
-    let flags = MsgGetFlags::from_bits_truncate(msgflg);
-    (flags, mode)
-}
-
-//
-// shm相关
-//
-
-bitflags! {
-    struct ShmFlags: i32 {
-        const IPC_CREAT = 0o1000;
-        const IPC_EXCL = 0o2000;
-        const IPC_NOWAIT = 0o4000;
-
-        const SHM_RD = 0o400;
-        const SHM_WR = 0o200;
-
-    }
-}
-
-const SHM_SIZE_LIMIT: usize = 16 * 1024 * 1024; // 16MB

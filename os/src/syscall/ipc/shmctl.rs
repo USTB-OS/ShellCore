@@ -1,55 +1,19 @@
 use super::*;
 
 pub fn sys_shmctl(shmid: u32, cmd: usize, buf: usize) -> isize {
-    use crate::ipc::shm::ShmidDs;
-    let mm = current_user_mm();
-    let (uid, gid) = {
-        let task = current_task().unwrap();
-        let cred = task.cred();
-        let cred = cred.exclusive_access();
-        (cred.euid(), cred.egid())
-    };
+    let (uid, gid) = effective_ids();
     let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.segments();
-
-    let shm = match ns_lckd.get_shm(shmid) {
-        Some(s) => s,
-        None => return EINVAL.as_isize(),
+    let result = match cmd {
+        IPC_STAT => ns
+            .segment(shmid)
+            .and_then(|segment| segment.stat(uid, gid))
+            .and_then(|ds| write_user(&current_user_mm(), buf as *mut ShmidDs, ds)),
+        IPC_SET => ns.segment(shmid).and_then(|segment| {
+            let ds = read_user(&current_user_mm(), buf as *const ShmidDs)?;
+            segment.set(&ds, current_task().unwrap().getpid(), uid, gid)
+        }),
+        IPC_RMID => ns.remove_segment(shmid, uid),
+        _ => Err(EINVAL),
     };
-
-    match cmd {
-        IPC_STAT => {
-            drop(ns_lckd);
-            if !ipc_read_check(&shm.get_perm(), uid, gid) {
-                return EACCES.as_isize();
-            }
-            let ds = shm.get_stat();
-            if write_user(&mm, buf as *mut ShmidDs, ds).is_err() {
-                return EFAULT.as_isize();
-            }
-            0
-        }
-        IPC_SET => {
-            drop(ns_lckd);
-            let ds: ShmidDs = match read_user(&mm, buf as *const ShmidDs) {
-                Ok(d) => d,
-                Err(_) => return EFAULT.as_isize(),
-            };
-            if !ipc_owner_check(&shm.get_perm(), uid) && !ipc_write_check(&shm.get_perm(), uid, gid)
-            {
-                return EACCES.as_isize();
-            }
-            shm.set_perm_fields(ds.shm_perm.uid, ds.shm_perm.gid, ds.shm_perm.mode);
-            shm.set_lpid(current_task().unwrap().getpid());
-            0
-        }
-        IPC_RMID => {
-            if !ipc_owner_check(&shm.get_perm(), uid) {
-                return EPERM.as_isize();
-            }
-            ns_lckd.remove_shm(shmid);
-            0
-        }
-        _ => EINVAL.as_isize(),
-    }
+    result.map_or_else(|e| e.as_isize(), |_| 0)
 }

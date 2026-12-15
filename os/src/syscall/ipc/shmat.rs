@@ -22,30 +22,16 @@ pub fn sys_shmat(shmid: usize, shmaddr: usize, shmflg: i32) -> isize {
     );
 
     // 获取共享内存段
-    let ns = current_ipc_namespace();
-    let mut ns_lckd = ns.segments();
-    let shm = match ns_lckd.get_shm(shmid as u32) {
-        Some(s) => s,
-        None => return EINVAL.as_isize(),
+    let shm = match current_ipc_namespace().segment(shmid as u32) {
+        Ok(shm) => shm,
+        Err(e) => return e.as_isize(),
     };
-
-    drop(ns_lckd);
     let shm_perm = shm.get_perm();
 
     // 权限检查
-    let (uid, gid) = {
-        let task = current_task().unwrap();
-        let cred = task.cred();
-        let cred = cred.exclusive_access();
-        (cred.euid(), cred.egid())
-    };
+    let (uid, gid) = effective_ids();
     let is_readonly = (shmflg & SHM_RDONLY) != 0;
-    let permissions = PermStat::new(
-        FileMode::from_bits_truncate(shm_perm.mode),
-        shm_perm.uid,
-        shm_perm.gid,
-    )
-    .permissions_for(uid, gid);
+    let permissions = shm_perm.permissions_for(uid, gid);
 
     if !permissions.r {
         return EACCES.as_isize();

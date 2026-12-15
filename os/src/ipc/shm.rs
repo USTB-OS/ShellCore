@@ -3,11 +3,16 @@ use crate::fs::TmpfsFileInode;
 use crate::id_allocator::RecycleAllocator;
 
 use super::IpcPerm;
+use crate::errno::{Errno, Errno::*};
+
+const SHM_SIZE_LIMIT: usize = 16 * 1024 * 1024;
+const IPC_CREAT: i32 = 0o1000;
+const IPC_EXCL: i32 = 0o2000;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use spin::Mutex;
 
-pub struct ShmManager {
+pub(super) struct ShmManager {
     id_allocator: RecycleAllocator,
     // id->Shm
     shms: BTreeMap<u32, Arc<Shm>>,
@@ -24,31 +29,56 @@ impl ShmManager {
         self.shms.get(&id).cloned()
     }
 
-    pub fn get_shm_by_key(&self, key: i32) -> Option<Arc<Shm>> {
-        self.shms.values().find(|s| s.get_key() == key).cloned()
-    }
-
-    pub fn remove_shm(&mut self, id: u32) {
+    pub(super) fn remove_shm(&mut self, id: u32, uid: u32) -> Result<(), Errno> {
+        let shm = self.shms.get(&id).ok_or(EINVAL)?;
+        if !shm.get_perm().owned_by(uid) {
+            return Err(EPERM);
+        }
         self.shms.remove(&id);
         self.id_allocator.dealloc(id as usize);
+        Ok(())
     }
-    pub fn create_shm(
+
+    pub(super) fn get_or_create(
         &mut self,
-        size: usize,
         key: i32,
-        mode: u16,
-        cpid: usize,
+        size: usize,
+        flags: i32,
+        pid: usize,
         uid: u32,
         gid: u32,
-    ) -> Arc<Shm> {
-        let id = self.id_allocator.alloc();
-        // 上溢出检查
-        if id > u32::MAX as usize {
-            panic!("Too many shared memory segments");
+    ) -> Result<u32, Errno> {
+        // IPC_PRIVATE 跳过按键查找，但和普通新段使用同一个分配路径。
+        if key != 0 {
+            if let Some(shm) = self.shms.values().find(|s| s.get_key() == key) {
+                if flags & IPC_EXCL != 0 && flags & IPC_CREAT != 0 {
+                    return Err(EEXIST);
+                }
+                if size > shm.get_size() {
+                    return Err(EINVAL);
+                }
+                let allowed = shm.get_perm().permissions_for(uid, gid);
+                if (flags & 0o444 != 0 && !allowed.r) || (flags & 0o222 != 0 && !allowed.w) {
+                    return Err(EACCES);
+                }
+                return Ok(shm.id);
+            }
+            if flags & IPC_CREAT == 0 {
+                return Err(ENOENT);
+            }
         }
-        let shm = Arc::new(Shm::new(id as u32, size, key, mode, cpid, uid, gid));
-        self.shms.insert(id as u32, shm.clone());
-        shm
+        if size == 0 || size > SHM_SIZE_LIMIT {
+            return Err(EINVAL);
+        }
+        let slot = self.id_allocator.alloc();
+        let Ok(id) = u32::try_from(slot) else {
+            self.id_allocator.dealloc(slot);
+            return Err(ENOSPC);
+        };
+        let mode = (flags & 0o777) as u16;
+        self.shms
+            .insert(id, Arc::new(Shm::new(id, size, key, mode, pid, uid, gid)));
+        Ok(id)
     }
 }
 
@@ -77,7 +107,7 @@ pub struct Shm {
 }
 
 impl Shm {
-    pub fn new(id: u32, size: usize, key: i32, mode: u16, cpid: usize, uid: u32, gid: u32) -> Self {
+    fn new(id: u32, size: usize, key: i32, mode: u16, cpid: usize, uid: u32, gid: u32) -> Self {
         let mut perm = IpcPerm::default();
         perm.key = key;
         perm.mode = mode;
@@ -103,13 +133,10 @@ impl Shm {
             inode,
         }
     }
-    pub fn get_id(&self) -> u32 {
-        self.id
-    }
-    pub fn get_size(&self) -> usize {
+    fn get_size(&self) -> usize {
         self.stat.lock().shm_segsz
     }
-    pub fn get_key(&self) -> i32 {
+    fn get_key(&self) -> i32 {
         self.stat.lock().shm_perm.key
     }
     fn inc_nattch(&self) {
@@ -124,17 +151,26 @@ impl Shm {
     pub fn get_perm(&self) -> IpcPerm {
         self.stat.lock().shm_perm
     }
-    pub fn get_stat(&self) -> ShmidDs {
-        *self.stat.lock()
+    pub(crate) fn stat(&self, uid: u32, gid: u32) -> Result<ShmidDs, Errno> {
+        let stat = self.stat.lock();
+        if !stat.shm_perm.permissions_for(uid, gid).r {
+            return Err(EACCES);
+        }
+        Ok(*stat)
     }
     pub fn set_lpid(&self, pid: usize) {
         self.stat.lock().shm_lpid = pid;
     }
-    pub fn set_perm_fields(&self, uid: u32, gid: u32, mode: u16) {
+    pub(crate) fn set(&self, ds: &ShmidDs, pid: usize, uid: u32, gid: u32) -> Result<(), Errno> {
         let mut s = self.stat.lock();
-        s.shm_perm.uid = uid;
-        s.shm_perm.gid = gid;
-        s.shm_perm.mode = mode;
+        if !s.shm_perm.owned_by(uid) && !s.shm_perm.permissions_for(uid, gid).w {
+            return Err(EACCES);
+        }
+        s.shm_perm.uid = ds.shm_perm.uid;
+        s.shm_perm.gid = ds.shm_perm.gid;
+        s.shm_perm.mode = ds.shm_perm.mode;
+        s.shm_lpid = pid;
+        Ok(())
     }
     pub(crate) fn mapping(&self, writable: bool) -> FileMapping {
         FileMapping::new(self.inode.clone(), writable)

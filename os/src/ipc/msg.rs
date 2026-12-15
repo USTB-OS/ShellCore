@@ -11,7 +11,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use bitflags::bitflags;
-use lazy_static::lazy_static;
+
 use spin::mutex::Mutex;
 
 // 最大消息队列数量
@@ -44,7 +44,7 @@ pub const IPC_RMID: usize = 0;
 pub const IPC_SET: usize = 1;
 pub const IPC_STAT: usize = 2;
 
-pub struct MsgManager {
+pub(super) struct MsgManager {
     id_allocator: RecycleAllocator,
     // id->队列
     queues: BTreeMap<u32, Arc<Channel>>,
@@ -80,7 +80,14 @@ impl MsgManager {
             if flags.contains(MsgGetFlags::IPC_CREAT) && flags.contains(MsgGetFlags::IPC_EXCL) {
                 return Err(EEXIST);
             }
-            // 权限检查在上层 syscall 中处理
+            let queue = self.queues.get(&id).ok_or(EINVAL)?;
+            let q = queue.state.lock();
+            let allowed = q.msqds.msg_perm.permissions_for(uid, gid);
+            if (flags.contains(MsgGetFlags::MSG_RD) && !allowed.r)
+                || (flags.contains(MsgGetFlags::MSG_WR) && !allowed.w)
+            {
+                return Err(EACCES);
+            }
             return Ok(id);
         }
 
@@ -114,7 +121,9 @@ impl MsgManager {
         // 初始化基本信息
         queue.msqds.msg_ctime = crate::timer::current_wallclock_sec();
         let qid = id as u32;
-        self.key_to_id.insert(key, qid);
+        if key != 0 {
+            self.key_to_id.insert(key, qid);
+        }
         self.queues.insert(
             qid,
             Arc::new(Channel {
@@ -124,23 +133,24 @@ impl MsgManager {
         );
         Ok(qid)
     }
-    /// 根据id查询队列，获得其arc克隆
-    pub fn get_queue(&self, id: u32) -> Option<Arc<Channel>> {
-        self.queues.get(&id).cloned()
+    pub(super) fn get_queue(&self, id: u32) -> Result<Arc<Channel>, Errno> {
+        self.queues.get(&id).cloned().ok_or(EINVAL)
     }
-    /// 按id移除队列
-    pub fn remove_queue(&mut self, id: u32) {
-        let queues = &mut self.queues;
-        if let Some(queue) = queues.get(&id) {
-            let mut q = queue.state.lock();
-            q.removed = true;
-            let key = q.msqds.msg_perm.key as u32;
-            drop(q);
-            crate::process::wake_up_all(&queue.wait);
-            self.key_to_id.remove(&key);
-            self.id_allocator.dealloc(id as usize);
+
+    /// 在命名空间锁内完成权限校验、标记删除和摘除 ID。唤醒在释放锁之后。
+    pub(super) fn unlink(&mut self, id: u32, uid: u32) -> Result<Arc<Channel>, Errno> {
+        let queue = self.get_queue(id)?;
+        let mut q = queue.state.lock();
+        if !q.msqds.msg_perm.owned_by(uid) {
+            return Err(EPERM);
         }
-        queues.remove(&id);
+        q.removed = true;
+        let key = q.msqds.msg_perm.key as u32;
+        drop(q);
+        self.key_to_id.remove(&key);
+        self.queues.remove(&id);
+        self.id_allocator.dealloc(id as usize);
+        Ok(queue)
     }
 }
 
@@ -179,7 +189,7 @@ impl Default for MsqidDs {
     }
 }
 
-pub struct MsgQueue {
+struct MsgQueue {
     msqds: MsqidDs,
     removed: bool,
     msgs: VecDeque<Msg>,
@@ -209,11 +219,6 @@ impl MsgQueue {
         }
     }
 
-    /// 获取 msqid_ds 快照
-    pub fn get_msqid_ds(&self) -> MsqidDs {
-        self.msqds.clone()
-    }
-
     /// IPC_SET: 应用用户设置的 uid, gid, mode, msg_qbytes
     pub fn apply_ipc_set(&mut self, new_ds: &MsqidDs) {
         self.msqds.msg_perm.uid = new_ds.msg_perm.uid;
@@ -231,18 +236,13 @@ impl MsgQueue {
     /// <0  表示取类型值最小，且类型值小于等于 |msgtyp| 的消息.
     ///
     /// 若消息过长且未设置 MSG_NOERROR 则返回 E2BIG。
-    pub fn get(
+    fn get(
         &mut self,
         msgtyp: isize,
         msgsz: usize,
         msgflg: MsgFlags,
         pid: usize,
     ) -> Result<Msg, Errno> {
-        // MSG_COPY 暂不支持
-        if msgflg.contains(MsgFlags::MSG_COPY) {
-            return Err(EINVAL);
-        }
-
         // 查询
         let idx = self.find_msg(msgtyp, msgflg).ok_or(ENOMSG)?;
 
@@ -317,15 +317,42 @@ impl Msg {
 /// The namespace protects ID lookup only. Queue contents have a separate
 /// lock which is released before blocking, waking or touching user memory.
 pub struct Channel {
-    pub(crate) state: Mutex<MsgQueue>,
+    state: Mutex<MsgQueue>,
     wait: crate::sync::MPSafeCell<crate::sync::WaitQueue>,
 }
 impl Channel {
-    pub(crate) fn changed(&self) {
+    pub(crate) fn stat(&self, uid: u32, gid: u32) -> Result<MsqidDs, Errno> {
+        let q = self.state.lock();
+        if q.removed {
+            return Err(EIDRM);
+        }
+        if !q.msqds.msg_perm.permissions_for(uid, gid).r {
+            return Err(EACCES);
+        }
+        Ok(q.msqds.clone())
+    }
+
+    pub(crate) fn set(&self, ds: &MsqidDs, uid: u32, gid: u32) -> Result<(), Errno> {
+        let mut q = self.state.lock();
+        if q.removed {
+            return Err(EIDRM);
+        }
+        let perm = q.msqds.msg_perm;
+        if !perm.owned_by(uid) && !perm.permissions_for(uid, gid).w {
+            return Err(EACCES);
+        }
+        q.apply_ipc_set(ds);
+        drop(q);
+        self.changed();
+        Ok(())
+    }
+
+    pub(super) fn changed(&self) {
         crate::process::wake_up_all(&self.wait);
     }
     fn until(
         &self,
+        allowed: impl Fn(&IpcPerm) -> bool,
         ready: impl Fn(&MsgQueue) -> bool,
         nowait: bool,
         err: Errno,
@@ -334,6 +361,9 @@ impl Channel {
             let q = self.state.lock();
             if q.removed {
                 return Err(EIDRM);
+            }
+            if !allowed(&q.msqds.msg_perm) {
+                return Err(EACCES);
             }
             if ready(&q) {
                 return Ok(q);
@@ -347,15 +377,26 @@ impl Channel {
             }
             crate::process::block_current_and_run_next_if(&self.wait, || {
                 let q = self.state.lock();
-                !q.removed && !ready(&q) && !crate::process::check_pending_signal()
+                !q.removed
+                    && allowed(&q.msqds.msg_perm)
+                    && !ready(&q)
+                    && !crate::process::check_pending_signal()
             });
             self.wait
                 .exclusive_access()
                 .remove_by_tid(crate::process::current_tid());
         }
     }
-    pub(crate) fn send(&self, msg: Msg, flags: MsgFlags, pid: usize) -> Result<(), Errno> {
+    pub(crate) fn send(
+        &self,
+        msg: Msg,
+        flags: MsgFlags,
+        pid: usize,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
         let mut q = self.until(
+            |perm| perm.permissions_for(uid, gid).w,
             |q| {
                 q.msgs.len() < q.msqds.msg_qbytes
                     && msg.get_size() <= q.msqds.msg_qbytes.saturating_sub(q.msqds.msg_cbytes)
@@ -375,11 +416,14 @@ impl Channel {
         size: usize,
         flags: MsgFlags,
         pid: usize,
+        uid: u32,
+        gid: u32,
     ) -> Result<Msg, Errno> {
         if flags.contains(MsgFlags::MSG_COPY) {
             return Err(EINVAL);
         }
         let mut q = self.until(
+            |perm| perm.permissions_for(uid, gid).r,
             |q| q.find_msg(kind, flags).is_some(),
             flags.contains(MsgFlags::IPC_NOWAIT),
             ENOMSG,

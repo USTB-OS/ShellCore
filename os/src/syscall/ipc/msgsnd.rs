@@ -6,11 +6,7 @@ pub fn sys_msgsnd(msqid: usize, msgp: usize, msgsz: usize, msgflg: usize) -> isi
     let task = current_task().unwrap();
     let pid = task.getpid();
     let mm = current_user_mm();
-    let (uid, gid) = {
-        let cred = task.cred();
-        let cred = cred.exclusive_access();
-        (cred.euid(), cred.egid())
-    };
+    let (uid, gid) = effective_ids();
     let flags = MsgFlags::from_bits_truncate(msgflg);
 
     // 参数合法性检查
@@ -41,20 +37,8 @@ pub fn sys_msgsnd(msqid: usize, msgp: usize, msgsz: usize, msgflg: usize) -> isi
     let msg = Msg::new(mtype as usize, text);
 
     // 存入队列
-    let ns = current_ipc_namespace();
-    let mut msg_man = ns.messages();
-    if let Some(queue) = msg_man.get_queue(msqid as u32) {
-        let mut q = queue.state.lock();
-        // 权限检查
-        if !ipc_write_check(&q.get_msqid_ds().msg_perm, uid, gid) {
-            return EACCES.as_isize();
-        }
-        drop(q);
-        drop(msg_man);
-        queue
-            .send(msg, flags, pid)
-            .map_or_else(|e| e.as_isize(), |_| 0)
-    } else {
-        EINVAL.as_isize()
-    }
+    current_ipc_namespace()
+        .message_queue(msqid as u32)
+        .and_then(|queue| queue.send(msg, flags, pid, uid, gid))
+        .map_or_else(|e| e.as_isize(), |_| 0)
 }

@@ -19,15 +19,18 @@
 ├── os/                           # 内核主体（RISC-V 与 LoongArch 双架构）
 │   ├── src/
 │   │   ├── arch/                 # 架构相关代码（riscv/、la/）
-│   │   ├── drivers/              # 磁盘、网络、串口等设备驱动
+│   │   ├── boot.rs               # 主核初始化与从核调度入口
+│   │   ├── drivers/              # 设备驱动、块缓存与共享文件页缓存
 │   │   ├── ext4fs/               # ext4 文件系统实现
-│   │   ├── fs/                   # 文件系统抽象、页缓存与块缓存
+│   │   ├── fs/                   # VFS、文件映射和虚拟文件系统
 │   │   ├── mm/                   # 内存管理：地址空间、页表、RCU 等
 │   │   ├── process/              # 线程组 / 进程模型与调度器
 │   │   ├── sync/                 # 锁、等待队列等同步原语
 │   │   ├── ipc/                  # 进程间通信
 │   │   ├── net/                  # 网络协议栈
 │   │   ├── syscall/              # 系统调用层
+│   │   ├── timer/                # 时钟、时间 ABI 和闹钟管理
+│   │   ├── tty.rs                # 终端输入、行规程和前台进程组
 │   │   ├── auth/                 # 权限与用户身份
 │   │   └── ...
 │   ├── build.rs
@@ -105,16 +108,25 @@ LA_SMP=12 INIT=sh make test-la
 
 ```makefile
 # rv核心数
-RV_SMP ?= 1
+RV_SMP ?= 8
 # la核心数
-LA_SMP ?= 1
+LA_SMP ?= 12
 # 日志等级：ERROR、WARN、INFO、DEBUG、TRACE、OFF
 LOG ?= OFF
-# 初始化程序：default、sh、ltp 等，分别会运行全量测试、busybox shell、ltp 特定测试等
+# default 启动 cagent 和 buildstorm，sh 启动交互式终端，ltp 运行选定用例
 INIT ?= default
 ```
 
-通过合适的启动参数，并修改[初始化程序源码](user/src/bin)中编码的脚本字符串，即可在 `make test-*` 时运行其他程序。
+### 自动回归与镜像脚本
+
+```sh
+make regression-rv
+make regression-la
+make list-suites-rv
+make suites-la SUITES=basic,busybox
+```
+
+`make suites-rv` 和 `make suites-la` 默认检查旧版 12 套测试。镜像中的脚本可能不同，使用 `SUITES=all` 可运行实际发现的脚本。详见[镜像测试说明](docs/image-suites.md)和[内核子系统边界](docs/subsystem-boundaries.md)。
 
 ---
 

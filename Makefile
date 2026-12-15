@@ -236,3 +236,36 @@ sata-verify:
 		--serial "$(SERIAL_PORT)" --baud "$(SERIAL_BAUD)" \
 		--tftp-root "$(TFTP_ROOT)" --image-name "$(notdir $(SATA_IMAGE))" \
 		--verify-timeout "$(SATA_VERIFY_TIMEOUT)" --verify-only
+
+# Discover and run OS competition suites in isolated QEMU snapshots.
+LA_IMAGE ?= sdcard-la.img
+SUITES ?= standard
+SUITE_TIMEOUT ?= 600
+SUITE_LIBC ?= both
+SUITE_MEM ?= 2G
+SUITE_SMP ?= 2
+SUITE_INIT = sh
+
+.PHONY: suites-rv suites-la list-suites-rv list-suites-la suite-kernel-rv suite-kernel-la
+suite-kernel-rv:
+	cd user && cargo build --release --target riscv64gc-unknown-none-elf --bin initproc_$(SUITE_INIT)
+	cp user/target/riscv64gc-unknown-none-elf/release/initproc_$(SUITE_INIT) os/src/arch/riscv/
+	$(MAKE) -C os kernel BOARD=virt MODE=release LOG=OFF INIT=$(SUITE_INIT)
+
+suite-kernel-la:
+	cd user && RUSTFLAGS="-Clink-arg=-Tsrc/linker-la.ld -Ctarget-feature=-ual" cargo build --release --target loongarch64-unknown-none -Z build-std=core,alloc,compiler_builtins -Z build-std-features="" --bin initproc_$(SUITE_INIT)
+	cp user/target/loongarch64-unknown-none/release/initproc_$(SUITE_INIT) os/src/arch/la/
+	$(MAKE) -C os kernel-la BOARD=virt MODE=release LOG=OFF INIT=$(SUITE_INIT)
+
+suites-rv list-suites-rv: suite-kernel-rv
+suites-la list-suites-la: suite-kernel-la
+suites-rv list-suites-rv suites-la list-suites-la:
+	python3 scripts/image_suites.py $(if $(filter %-rv,$@),rv "$(RV_IMAGE)",la "$(LA_IMAGE)") \
+		--suites "$(SUITES)" --libc "$(SUITE_LIBC)" --timeout "$(SUITE_TIMEOUT)" \
+		--mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)" $(if $(filter list-%,$@),--list)
+
+.PHONY: regression-rv regression-la
+regression-rv regression-la:
+	$(MAKE) suite-kernel-$(lastword $(subst -, ,$@)) SUITE_INIT=mmtest
+	python3 scripts/image_suites.py $(if $(filter %-rv,$@),rv "$(RV_IMAGE)",la "$(LA_IMAGE)") \
+		--regression --timeout "$(SUITE_TIMEOUT)" --mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"

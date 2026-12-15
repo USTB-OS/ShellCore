@@ -680,6 +680,27 @@ fn path_regression() -> i32 {
     0
 }
 
+fn socket_regression() -> i32 {
+    const SOCKETPAIR: usize = 199;
+    for kind in [1, 2] {
+        let mut pair = [-1i32; 2];
+        let mut data = [0u8; 3];
+        if syscall6(SOCKETPAIR, [1, kind, 0, pair.as_mut_ptr() as usize, 0, 0]) != 0
+            || pair[0] == pair[1]
+            || user_lib::write(pair[0] as usize, b"ipc") != 3
+            || read(pair[1] as usize, &mut data) != 3
+            || &data != b"ipc"
+        {
+            println!("SOCKET_REGRESSION failed kind={} pair={:?}", kind, pair);
+            return 1;
+        }
+        close(pair[0] as usize);
+        close(pair[1] as usize);
+    }
+    println!("SOCKET_REGRESSION pass");
+    0
+}
+
 fn ipc_regression() -> i32 {
     const SHMGET: usize = 194;
     const SHMDT: usize = 195;
@@ -699,9 +720,17 @@ fn ipc_regression() -> i32 {
     let base = addr as usize;
     let second = (base + PAGE_SIZE) as *mut usize;
     unsafe { second.write_volatile(42) };
-    let child = fork();
     let mut message = [7usize, 99];
+    let recv = |msg: &mut [usize; 2], flags| {
+        syscall6(MSGRCV, [queue as usize, msg.as_mut_ptr() as usize, 8, 7, flags, 0])
+    };
+    if recv(&mut message, 0o4000) != -42 {
+        println!("IPC_REGRESSION expected ENOMSG");
+        return 1;
+    }
+    let child = fork();
     if child == 0 {
+        yield_();
         if unsafe { second.read_volatile() } != 42
             || syscall(SHMDT, [base, 0, 0]) != 0
             || syscall6(MSGSND, [queue as usize, message.as_ptr() as usize, 8, 0, 0, 0]) != 0
@@ -714,8 +743,8 @@ fn ipc_regression() -> i32 {
     }
     let mut status = -1;
     message.fill(0);
-    if child < 0 || waitpid(child as usize, &mut status) != child || status != 0
-        || syscall6(MSGRCV, [queue as usize, message.as_mut_ptr() as usize, 8, 7, 0o4000, 0]) != 8
+    if child < 0 || recv(&mut message, 0) != 8
+        || waitpid(child as usize, &mut status) != child || status != 0
         || message != [7, 99]
         || syscall(MSGCTL, [queue as usize, 0, 0]) != 0
         || syscall(SHMCTL, [id as usize, 0, 0]) != 0
@@ -1217,7 +1246,8 @@ fn file_io_regression() -> i32 {
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
-    if ipc_regression() != 0
+    if socket_regression() != 0
+        || ipc_regression() != 0
         || child_wait_regression() != 0
         || virtual_fs_regression() != 0
         || path_regression() != 0

@@ -1,6 +1,6 @@
 # 内核子系统边界
 
-开发流程和实例见[内核开发者指南](developer-guide.md)。[内存接口](mm-interfaces.md)和[进程接口](process-interfaces.md)分别说明这两个子系统。下表列出跨模块调用时应从哪里进入，以及哪些细节由实现层维护。
+开发流程见[内核开发者指南](developer-guide.md)。查找各模块的入口、调用约束和源码示例，请打开[内核模块接口手册](interfaces/README.md)。[内存接口](mm-interfaces.md)和[进程接口](process-interfaces.md)提供更详细的实现说明。下表列出跨模块调用时应从哪里进入，以及哪些细节由实现层维护。
 
 | 调用场景 | 入口 | 职责 |
 | --- | --- | --- |

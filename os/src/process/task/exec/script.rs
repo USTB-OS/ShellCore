@@ -1,4 +1,13 @@
 use super::*;
+
+/// The preliminary images ship these shell launchers without execute bits.
+pub(super) fn is_contest_launcher(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("/musl/").or_else(|| path.strip_prefix("/glibc/")) else {
+        return false;
+    };
+    matches!(name, "basic/run-all.sh" | "multi.sh" | "tst.sh")
+}
+
 /// Linux reads the interpreter command from the first line of a script.  The
 /// kernel does not interpret the script itself; it replaces the executable
 /// image with the interpreter and passes the script path in the new argv.

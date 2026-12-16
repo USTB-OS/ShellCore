@@ -111,15 +111,10 @@ impl TaskStruct {
             let stat = app_inode.inode().get_stat();
             let is_dir = (stat.mode & 0o170000) == 0o040000;
             let can_exec = stat.permissions().permissions_for(uid, gid).x;
-            // The contest image installs the two basic launchers as 0644.
-            // Restrict this exception to root and the expected shell scripts.
             let launcher = uid == 0
                 && stat.uid == 0
                 && stat.mode == 0o100644
-                && matches!(
-                    executable_path.as_str(),
-                    "/musl/basic/run-all.sh" | "/glibc/basic/run-all.sh"
-                );
+                && script::is_contest_launcher(&executable_path);
             if is_dir || (!can_exec && !launcher) {
                 warn!(
                     "[kernel] sys_exec: target '{}' is not executable (is_dir={}, mode={:#o})",
@@ -139,13 +134,15 @@ impl TaskStruct {
             Ok(prefix) => prefix,
             Err(err) => return err.as_isize(),
         };
-        if needs_shell_compat && !executable_prefix.starts_with(b"#!/bin/sh\n") {
-            return Errno::EACCES.as_isize();
-        }
         let shebang = match parse_shebang(&executable_prefix) {
             Ok(shebang) => shebang,
             Err(error) => return error,
         };
+        if needs_shell_compat
+            && !matches!(&shebang, Some((interpreter, None)) if interpreter == "/bin/sh")
+        {
+            return Errno::EACCES.as_isize();
+        }
         if shebang.is_some() || app_name.ends_with(".sh") {
             let (interpreter, optional_arg) =
                 shebang.unwrap_or_else(|| ("/musl/busybox".to_string(), Some("sh".to_string())));

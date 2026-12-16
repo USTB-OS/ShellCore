@@ -23,6 +23,36 @@ pub(super) fn setup_preliminary_compat_env(root: &Arc<Dentry>) {
         Arc::new(TmpfsFileInode::new_with_data(group_content.as_bytes())),
     );
 
+    mount_if_missing(
+        &etc_dentry,
+        "protocols",
+        Arc::new(TmpfsFileInode::new_with_data(
+            b"ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\n",
+        )),
+    );
+
+    // UnixBench's tst.sh requires sort.src, missing on the trimmed disks.
+    // Provide deterministic input in RAM only. This enables functional runs,
+    // but timings with this input are not reference UnixBench scores.
+    for lib in ["musl", "glibc"] {
+        let Some(dir) = root.find_child(lib) else {
+            continue;
+        };
+        if dir.find_child("tst.sh").is_some() && dir.find_child("sort.src").is_none() {
+            use core::fmt::Write;
+            let mut input = alloc::string::String::new();
+            for i in 0..256 {
+                let n = (i * 73) % 256;
+                let _ = writeln!(input, "{n:03} the quick brown fox jumps over the lazy dog");
+            }
+            mount_if_missing(
+                &dir,
+                "sort.src",
+                Arc::new(TmpfsFileInode::new_with_data(input.as_bytes())),
+            );
+        }
+    }
+
     let var_dentry = existing_or_mount_dir(root, "var", 0o755);
     existing_or_mount_dir(&var_dentry, "run", 0o755);
     let bin_dentry = existing_or_mount_dir(root, "bin", 0o755);

@@ -170,7 +170,7 @@ impl InodeMetadata for NullInode {
             dev: 0, ino: self.ino,
             mode: 0o020666, // 0o020000 表示字符设备 (S_IFCHR)，0o666 表示 rw-rw-rw-
             nlink: 1,
-            uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
+            uid: 0, gid: 0, rdev: 0x103, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0,
             ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }
@@ -213,7 +213,7 @@ impl InodeMetadata for ZeroInode {
             dev: 0, ino: self.ino,
             mode: 0o020666, // 同样是字符设备 rw-rw-rw-
             nlink: 1,
-            uid: 0, gid: 0, rdev: 0, __pad: 0, size: 0, blksize: 512, __pad2: 0,
+            uid: 0, gid: 0, rdev: 0x105, __pad: 0, size: 0, blksize: 512, __pad2: 0,
             blocks: 0, atime_sec: 0, atime_nsec: 0, mtime_sec: 0, mtime_nsec: 0,
             ctime_sec: 0, ctime_nsec: 0, __unused: [0; 2],
         }

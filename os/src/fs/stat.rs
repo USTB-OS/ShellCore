@@ -88,6 +88,13 @@ impl Stat {
 }
 
 pub fn stat_to_statx(stat: Stat) -> Statx {
+    // Linux dev_t splits major and minor into low and extended fields.
+    fn major(dev: u64) -> u32 {
+        ((dev >> 8) & 0xfff | (dev >> 32) & 0xfffff000) as u32
+    }
+    fn minor(dev: u64) -> u32 {
+        (dev & 0xff | (dev >> 12) & 0xffffff00) as u32
+    }
     Statx {
         stx_mask: 0,
         stx_blksize: stat.blksize as u32,
@@ -121,10 +128,10 @@ pub fn stat_to_statx(stat: Stat) -> Statx {
             tv_nsec: stat.mtime_nsec as u32,
             __reserved: 0,
         },
-        stx_rdev_major: (stat.rdev >> 32) as u32,
-        stx_rdev_minor: stat.rdev as u32,
-        stx_dev_major: (stat.dev >> 32) as u32,
-        stx_dev_minor: stat.dev as u32,
+        stx_rdev_major: major(stat.rdev),
+        stx_rdev_minor: minor(stat.rdev),
+        stx_dev_major: major(stat.dev),
+        stx_dev_minor: minor(stat.dev),
         __spare2: [0; 14],
     }
 }

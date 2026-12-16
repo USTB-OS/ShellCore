@@ -59,12 +59,12 @@ pub(super) fn setup_preliminary_compat_env(root: &Arc<Dentry>) {
         if let Some(busybox_node) = musl_dir.find_child("busybox") {
             let bb_inode = busybox_node.inode.clone();
             let applets = [
-                "[", "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "echo", "env",
-                "false", "grep", "head", "kill", "ln", "ls", "mkdir", "mv", "printf", "pwd", "rm",
-                "rmdir", "sed", "sh", "sleep", "sort", "tail", "test", "touch", "tr", "true",
-                "uname", "wc", "which", "xargs", "awk", "cut", "tr", "head", "tail", "sort",
-                "uniq", "tee", "sleep", "id", "uname", "which", "find", "xargs", "chmod", "chown",
-                "date", "printf", "clear", "ps", "fgrep", "mktemp",
+                "busybox", "[", "basename", "cat", "chmod", "cp", "cut", "date", "dirname",
+                "echo", "env", "false", "grep", "head", "kill", "ln", "ls", "mkdir",
+                "mv", "printf", "pwd", "rm", "rmdir", "sed", "sh", "sleep", "sort",
+                "tail", "test", "touch", "tr", "true", "uname", "wc", "which", "xargs",
+                "awk", "uniq", "tee", "id", "find", "chown", "clear", "ps", "fgrep",
+                "mktemp",
             ];
 
             for app in applets {

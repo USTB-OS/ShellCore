@@ -98,6 +98,7 @@ impl TaskStruct {
                     exec_update_lock: Arc::new(AtomicBool::new(false)),
                     start_time: 0,
                     oom_score_adj: 0,
+                    robust_list: 0,
                     clear_child_tid: 0,
                     vfork_completion: None,
                     personality: 0,

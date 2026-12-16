@@ -32,12 +32,13 @@ pub fn exit_current_and_run_next(exit_code: i32) {
         }
     };
     let pid = task.getpid();
-    let (mm, clear_child_tid) = {
+    let (mm, robust_list, clear_child_tid) = {
         let inner = task.inner_exclusive_access();
         let mm = inner.resources.mm.as_ref().cloned();
-        (mm, inner.lifecycle.clear_child_tid)
+        (mm, inner.lifecycle.robust_list, inner.lifecycle.clear_child_tid)
     };
     if let Some(mm) = mm {
+        crate::process::futex::robust::cleanup(&mm, robust_list, task.gettid());
         crate::process::futex::clear_child_tid_and_wake(&mm, clear_child_tid);
     }
 

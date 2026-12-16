@@ -229,6 +229,7 @@ impl TaskStruct {
                         exec_update_lock,
                         start_time: get_time_us() as u64,
                         oom_score_adj,
+                        robust_list: 0,
                         clear_child_tid: if flags & CLONE_CHILD_CLEARTID != 0 {
                             ctid // 退出时清零此地址并 futex 唤醒
                         } else {

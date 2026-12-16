@@ -145,6 +145,7 @@ pub(in crate::process) struct TaskLifecycle {
     pub(in crate::process) exec_update_lock: Arc<AtomicBool>, // 线程组 exec 互斥锁
     pub(in crate::process) start_time: u64,                   // 进程启动时间
     pub(in crate::process) oom_score_adj: i32,
+    pub(in crate::process) robust_list: usize,
     pub(in crate::process) clear_child_tid: usize, // 线程清理指针
     pub(in crate::process) vfork_completion: Option<Arc<VforkCompletion>>, // vfork 同步原语
     pub(in crate::process) personality: usize,     // 进程个性化标志

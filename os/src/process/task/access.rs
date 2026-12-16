@@ -112,6 +112,14 @@ impl TaskStruct {
         let mut inner = self.inner_exclusive_access();
         inner.resources.locked_bytes = inner.resources.locked_bytes.saturating_add(len);
     }
+    pub(crate) fn set_robust_list(&self, head: usize) {
+        self.inner_exclusive_access().lifecycle.robust_list = head;
+    }
+
+    pub(crate) fn robust_list(&self) -> usize {
+        self.inner_exclusive_access().lifecycle.robust_list
+    }
+
     pub(crate) fn set_clear_child_tid(&self, ptr: usize) {
         self.inner_exclusive_access().lifecycle.clear_child_tid = ptr;
     }

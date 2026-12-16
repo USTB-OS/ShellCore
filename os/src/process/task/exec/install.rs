@@ -75,7 +75,7 @@ impl TaskStruct {
             }
         }
 
-        let (files, vfork_completion) = {
+        let (files, vfork_completion, old_mm, robust_list) = {
             let mut inner = self.inner_exclusive_access();
             // 在一个临界区内清空 mm/signal 前再次检查 SIGKILL，
             // 避免信号被吞掉。
@@ -86,7 +86,8 @@ impl TaskStruct {
             crate::mm::replace_current_mm(inner.resources.mm.as_deref(), Some(&memory_set));
             let old_signal = inner.signals.signal.clone();
             inner.thread.trap_ctx = trap_cx_addr;
-            inner.resources.mm = Some(Arc::new(memory_set));
+            let old_mm = inner.resources.mm.replace(Arc::new(memory_set));
+            let robust_list = core::mem::take(&mut inner.lifecycle.robust_list);
             inner.sched.on_main_hart = on_main_hart;
             inner.resources.exe_path = executable_path;
             inner.signals.signal = Arc::new(MPSafeCell::new(Signal::fork_from(
@@ -109,8 +110,11 @@ impl TaskStruct {
                 inner.lifecycle.set_name(argv0);
             }
             *inner.get_trap_cx() = trap_cx;
-            (inner.resources.files.clone(), vfork_completion)
+            (inner.resources.files.clone(), vfork_completion, old_mm, robust_list)
         };
+        if let Some(mm) = old_mm {
+            crate::process::futex::robust::cleanup(&mm, robust_list, self.gettid());
+        }
         {
             let mut files = files.exclusive_access();
             let mut cloexec_files = Vec::new();

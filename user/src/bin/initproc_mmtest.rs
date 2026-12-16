@@ -680,7 +680,83 @@ fn path_regression() -> i32 {
     0
 }
 
+fn limit_regression() -> bool {
+    const GETRLIMIT: usize = 163;
+    const SETRLIMIT: usize = 164;
+    const PRLIMIT64: usize = 261;
+    const STACK: usize = 3;
+    let mut saved = [0usize; 2];
+    let old = saved.as_mut_ptr() as usize;
+    if syscall(GETRLIMIT, [STACK, old, 0]) != 0 || saved[0] == 0 {
+        return false;
+    }
+    let mut next = [saved[0] - 1, saved[1]];
+    let ptr = next.as_mut_ptr() as usize;
+    // prlimit64 must copy in the new value before returning the old one.
+    syscall6(PRLIMIT64, [0, STACK, ptr, ptr, 0, 0]) == 0
+        && next == saved
+        && syscall(GETRLIMIT, [STACK, ptr, 0]) == 0
+        && next[0] == saved[0] - 1
+        && syscall(SETRLIMIT, [STACK, old, 0]) == 0
+        && syscall(GETRLIMIT, [16, ptr, 0]) == -22
+        && syscall(SETRLIMIT, [STACK, 0, 0]) == -14
+}
+
+fn robust_regression() -> bool {
+    const SET_ROBUST_LIST: usize = 99;
+    const GET_ROBUST_LIST: usize = 100;
+    const GETTID: usize = 178;
+    const SHARED_ANON: usize = 0x01 | 0x20;
+    let addr = mmap_anonymous(0, PAGE_SIZE, SHARED_ANON);
+    if addr <= 0 {
+        return false;
+    }
+    let word = addr as *mut u32;
+    let child = fork();
+    if child == 0 {
+        // The node follows its futex word. Use a negative offset, as libc does.
+        let node = addr as usize + 8;
+        let mut list = [node, (-8isize) as usize, 0];
+        let head = list.as_mut_ptr() as usize;
+        let len = core::mem::size_of_val(&list);
+        let mut registered = 0usize;
+        let mut size = 0usize;
+        unsafe {
+            (node as *mut usize).write_volatile(head);
+            word.write_volatile(syscall(GETTID, [0; 3]) as u32 | 0x80000000);
+        }
+        if syscall(SET_ROBUST_LIST, [head, len - 1, 0]) != -22
+            || syscall(SET_ROBUST_LIST, [head, len, 0]) != 0
+            || syscall(
+                GET_ROBUST_LIST,
+                [0, &mut registered as *mut _ as usize, &mut size as *mut _ as usize],
+            ) != 0
+            || registered != head
+            || size != len
+        {
+            exit(1);
+        }
+        exit(0);
+    }
+    let mut status = -1;
+    let ok = child > 0
+        && waitpid(child as usize, &mut status) == child
+        && status == 0
+        && unsafe { word.read_volatile() } == 0xc0000000;
+    syscall(SYSCALL_MUNMAP, [addr as usize, PAGE_SIZE, 0]) == 0 && ok
+}
+
 fn socket_regression() -> i32 {
+    const SOCKET: usize = 198;
+    const ACCEPT: usize = 202;
+    for (kind, error) in [(1, -22), (2, -95)] {
+        let fd = syscall(SOCKET, [2, kind, 0]);
+        if fd < 0 || syscall(ACCEPT, [fd as usize, 0, 0]) != error {
+            println!("SOCKET_REGRESSION accept failed kind={}", kind);
+            return 1;
+        }
+        close(fd as usize);
+    }
     const SOCKETPAIR: usize = 199;
     for kind in [1, 2] {
         let mut pair = [-1i32; 2];
@@ -1246,6 +1322,16 @@ fn file_io_regression() -> i32 {
 fn main() -> i32 {
     println!("MM_CLONE_REGRESSION begin children={}", CHILDREN);
 
+    if !limit_regression() {
+        println!("RLIMIT_REGRESSION failed");
+        return 1;
+    }
+    println!("RLIMIT_REGRESSION pass");
+    if !robust_regression() {
+        println!("ROBUST_REGRESSION failed");
+        return 1;
+    }
+    println!("ROBUST_REGRESSION pass");
     if socket_regression() != 0
         || ipc_regression() != 0
         || child_wait_regression() != 0

@@ -455,7 +455,7 @@ pub fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_FCHDIR => sys_fchdir(args[0]),
         SYSCALL_FADVISE64 => sys_fadvise64(args[0], args[1], args[2], args[3] as i32),
         SYSCALL_MOUNT => sys_mount(args[0] as *const u8, args[1] as *const u8, args[2] as *const u8, args[3] as u32),
-        SYSCALL_UMOUNT => sys_umount(args[0] as *const u8),
+        SYSCALL_UMOUNT => sys_umount(args[0] as *const u8, args[1] as u32),
         SYSCALL_STATX => sys_statx(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as u32, args[4] as *mut Statx),
         SYSCALL_GETRANDOM => sys_getrandom(args[0] as *mut u8, args[1], args[2] as u32),
         SYSCALL_BPF => sys_bpf(args[0], args[1] as *const u8, args[2]),

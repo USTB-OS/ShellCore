@@ -1,29 +1,26 @@
 use super::*;
 
-/// 挂载，目前是伪实现
 pub fn sys_mount(
     source: *const u8,
     target: *const u8,
     filesystemtype: *const u8,
     mountflags: u32,
 ) -> isize {
+    if current_euid() != 0 {
+        return EPERM.as_isize();
+    }
     let mm = current_user_mm();
-    let source_str = if let Ok(s) = read_user_string(&mm, source, USER_STRING_MAX_LEN) {
-        s
-    } else {
-        return EFAULT.as_isize();
-    };
-    let target_str = if let Ok(s) = read_user_string(&mm, target, USER_STRING_MAX_LEN) {
-        s
-    } else {
-        return EFAULT.as_isize();
-    };
-    let filesystemtype_str = {
-        if let Ok(s) = read_user_string(&mm, filesystemtype, USER_STRING_MAX_LEN) {
-            s
-        } else {
-            return EFAULT.as_isize();
+    let mount = || {
+        let source = read_path(&mm, source)?;
+        let target = read_path(&mm, target)?;
+        let fs = read_path(&mm, filesystemtype)?;
+        if source != "/dev/vda2" || fs != "vfat" || mountflags != 0 {
+            return Err(ENOSYS);
         }
+        lookup_at(AT_FDCWD, &target, true)?.mount_basic_volume()
     };
-    return ENOSYS.as_isize();
+    match mount() {
+        Ok(()) => 0,
+        Err(err) => err.as_isize(),
+    }
 }

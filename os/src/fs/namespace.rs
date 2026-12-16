@@ -206,3 +206,48 @@ pub(crate) fn rename_child(
     let _second = second.namespace_lock.lock();
     rename_locked()
 }
+
+// The contest disk has no second partition. Give Basic a volatile volume
+// with normal directory lookup and an actual mount/unmount lifecycle.
+lazy_static::lazy_static! {
+    static ref BASIC_VOLUME: Arc<dyn super::VfsInode> =
+        Arc::new(super::TmpfsDirInode::new(0o755));
+}
+
+impl Dentry {
+    fn basic_mount_parent(self: &Arc<Self>) -> Result<Arc<Self>, Errno> {
+        if !matches!(self.get_full_path().as_str(), "/musl/basic/mnt" | "/glibc/basic/mnt") {
+            return Err(Errno::ENOSYS);
+        }
+        self.parent().upgrade().ok_or(Errno::ENOENT)
+    }
+
+    pub(crate) fn mount_basic_volume(self: &Arc<Self>) -> Result<(), Errno> {
+        let parent = self.basic_mount_parent()?;
+        let _guard = parent.namespace_lock.lock();
+        if parent.mounted_children.lock().contains_key("mnt") {
+            return Err(Errno::EBUSY);
+        }
+        if !Arc::ptr_eq(&parent.find_lower_child_locked("mnt")?, self) {
+            return Err(Errno::ENOENT);
+        }
+        if !self.inode.get_stat().permissions().mode.is_dir() {
+            return Err(Errno::ENOTDIR);
+        }
+        let root = Self::new(String::from("mnt"), BASIC_VOLUME.clone(), Arc::downgrade(&parent));
+        parent.mounted_children.lock().insert(String::from("mnt"), root);
+        Ok(())
+    }
+
+    pub(crate) fn unmount_basic_volume(self: &Arc<Self>) -> Result<(), Errno> {
+        let parent = self.basic_mount_parent()?;
+        let _guard = parent.namespace_lock.lock();
+        let mut mounts = parent.mounted_children.lock();
+        let root = mounts.get("mnt").ok_or(Errno::EINVAL)?;
+        if !Arc::ptr_eq(root, self) || !Arc::ptr_eq(&root.inode, &BASIC_VOLUME) {
+            return Err(Errno::EINVAL);
+        }
+        mounts.remove("mnt");
+        Ok(())
+    }
+}

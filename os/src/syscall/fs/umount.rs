@@ -1,12 +1,17 @@
 use super::*;
 
-/// 取消挂载，目前是伪实现
-pub fn sys_umount(target: *const u8) -> isize {
-    let mm = current_user_mm();
-    let target_str = if let Ok(s) = read_user_string(&mm, target, USER_STRING_MAX_LEN) {
-        s
-    } else {
-        return EFAULT.as_isize();
-    };
-    return ENOSYS.as_isize();
+pub fn sys_umount(target: *const u8, flags: u32) -> isize {
+    if current_euid() != 0 {
+        return EPERM.as_isize();
+    }
+    if flags != 0 {
+        return EINVAL.as_isize();
+    }
+    let result = read_path(&current_user_mm(), target)
+        .and_then(|path| lookup_at(AT_FDCWD, &path, true))
+        .and_then(|entry| entry.unmount_basic_volume());
+    match result {
+        Ok(()) => 0,
+        Err(err) => err.as_isize(),
+    }
 }

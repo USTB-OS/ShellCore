@@ -2,16 +2,9 @@
 
 ![ShellCore logo](docs/ustb-logo.png)
 
-## 简介
-
-`ShellCore` 是三位队员基于 [2025 春夏季开源操作系统训练营 rCore-Tutorial-v3 ch7](https://github.com/rcore-os/rCore-Tutorial-v3/tree/ch7) 逐步开发而来的 SMP 架构类 unix 操作系统内核。
-
-项目获得了[2026年全国大学生计算机系统能力大赛-操作系统设计赛(全国)-OS内核实现赛道](https://os.educg.net/#/index?TYPE=26OS_K)**国家级二等奖**，可见[2026年全国大学生计算机系统能力大赛操作系统设计赛全国总决赛获奖名单公告](https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/blob/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E6%80%BB%E5%86%B3%E8%B5%9B%E8%8E%B7%E5%A5%96%E5%90%8D%E5%8D%95%E5%85%AC%E5%91%8A.pdf)。
-
-
 ## 内核开发
 
-接手比赛代码请先读[内核开发者指南](docs/developer-guide.md)。可以按[开发任务](docs/developer-guide.md#按开发任务选择入口)找到模块接口，按[故障现象](docs/developer-guide.md#按故障现象定位)选择排查路径。提交前核对[启动入口](docs/developer-guide.md#启动与评测)和[双架构回归](docs/developer-guide.md#赛前回归)。
+开发请阅读[内核开发者指南](docs/developer-guide.md)。可以按[开发任务](docs/developer-guide.md#按开发任务选择入口)找到模块接口，按[故障现象](docs/developer-guide.md#按故障现象定位)选择排查路径。提交前核对[启动入口](docs/developer-guide.md#启动与评测)和[双架构回归](docs/developer-guide.md#赛前回归)。
 
 ## 项目介绍
 

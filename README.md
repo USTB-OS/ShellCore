@@ -9,6 +9,10 @@
 项目获得了[2026年全国大学生计算机系统能力大赛-操作系统设计赛(全国)-OS内核实现赛道](https://os.educg.net/#/index?TYPE=26OS_K)**国家级二等奖**，可见[2026年全国大学生计算机系统能力大赛操作系统设计赛全国总决赛获奖名单公告](https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/blob/main/2026%E5%B9%B4%E5%85%A8%E5%9B%BD%E5%A4%A7%E5%AD%A6%E7%94%9F%E8%AE%A1%E7%AE%97%E6%9C%BA%E7%B3%BB%E7%BB%9F%E8%83%BD%E5%8A%9B%E5%A4%A7%E8%B5%9B%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F%E8%AE%BE%E8%AE%A1%E8%B5%9B%E5%85%A8%E5%9B%BD%E6%80%BB%E5%86%B3%E8%B5%9B%E8%8E%B7%E5%A5%96%E5%90%8D%E5%8D%95%E5%85%AC%E5%91%8A.pdf)。
 
 
+## 内核开发
+
+接手比赛代码请先读[内核开发者指南](docs/developer-guide.md)。可以按[开发任务](docs/developer-guide.md#按开发任务选择入口)找到模块接口，按[故障现象](docs/developer-guide.md#按故障现象定位)选择排查路径。提交前核对[启动入口](docs/developer-guide.md#启动与评测)和[双架构回归](docs/developer-guide.md#赛前回归)。
+
 ## 项目介绍
 
 项目结构如下：
@@ -142,4 +146,4 @@ make gdb-rv
 make gdb-la
 ```
 
-注意需要先运行 `make debug-*`，再运行 `make gdb-*`。
+在两个终端中先运行对应架构的 `make debug-*`，再运行 `make gdb-*`。**当前 `debug-la` 没有启用快照**，对原始镜像的写入会保留。调试前请给 QEMU 命令加上 `-snapshot` 或使用单独的磁盘副本。

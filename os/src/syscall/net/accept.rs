@@ -23,6 +23,9 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
                 | crate::task::SignalFlags::SIGINT
                 | crate::task::SignalFlags::SIGALRM;
     if let Some(orig_socket) = file.as_any().downcast_ref::<TcpSocket>() {
+        if !orig_socket.is_listener.load(Ordering::SeqCst) {
+            return EINVAL.as_isize();
+        }
         let mut local_port = 0;
         let mut remote_ep = None;
         let mut accepted_handle = orig_socket.handle;
@@ -127,6 +130,8 @@ pub fn sys_accept(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
             length.write(&(sockaddr.len() as u32).to_ne_bytes());
         }
         return new_fd as isize;
+    } else if file.as_any().is::<crate::net::socket::UdpSocket>() {
+        return EOPNOTSUPP.as_isize();
     } else {
         return crate::syscall::errno::Errno::ENOTSOCK.as_isize();
     }

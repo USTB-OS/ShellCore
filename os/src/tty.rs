@@ -1,6 +1,6 @@
 //! 终端输入、行规程和前台进程组。
 use crate::arch::sbi::console_getchar;
-use crate::console::print;
+use crate::console::echo;
 use crate::sync::{MPSafeCell, WaitQueue};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -91,9 +91,9 @@ pub fn note_stdin_reader() {
 /// 把单个字符回显到控制台
 fn echo_char(ch: u8) {
     match ch {
-        b'\r' | b'\n' => print(format_args!("\r\n")),
-        0x7f | 0x08 => print(format_args!("\x08 \x08")), // 退格：光标左移、清空、再左移
-        c if (0x20..=0x7e).contains(&c) => print(format_args!("{}", c as char)),
+        b'\r' | b'\n' => echo(format_args!("\r\n")),
+        0x7f | 0x08 => echo(format_args!("\x08 \x08")), // 退格：光标左移、清空、再左移
+        c if (0x20..=0x7e).contains(&c) => echo(format_args!("{}", c as char)),
         _ => {} // 其他控制字符不回显
     }
 }

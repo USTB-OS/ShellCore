@@ -27,7 +27,7 @@ pub fn sys_sendto(
     if let Some(udp_socket) = file.as_any().downcast_ref::<crate::net::socket::UdpSocket>() {
         // Linux/POSIX 允许未显式 bind 的 UDP socket 直接 sendto。此时内核需要
         // 隐式分配一个本地临时端口，否则 smoltcp 会以 Unaddressable 拒绝发送。
-        if udp_socket.local_port.lock().is_none() {
+        if udp_socket.local_endpoint().port == 0 {
             let bind_ret = udp_socket.bind(alloc_ephemeral_port());
             if bind_ret < 0 {
                 return bind_ret;
@@ -61,7 +61,7 @@ pub fn sys_sendto(
             // sendto(fd, ..., NULL, 0) on a connected datagram socket sends
             // to the peer selected by connect(2). c-ares uses exactly this
             // form for DNS queries.
-            let Some(remote_ep) = *udp_socket.remote_ep.lock() else {
+            let Some(remote_ep) = udp_socket.peer() else {
                 return Errno::EDESTADDRREQ.as_isize();
             };
             remote_ep

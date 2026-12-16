@@ -99,8 +99,7 @@ pub fn sys_connect(fd: usize, addr: *const u8, addrlen: u32) -> isize {
         0 // 握手成功，返回 0
     }
     else if let Some(udp_socket) = file.as_any().downcast_ref::<UdpSocket>() {
-        udp_socket.connect(endpoint);
-        0
+        udp_socket.connect(endpoint)
     } else {
         Errno::ENOTSOCK.as_isize()
     }

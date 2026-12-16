@@ -37,18 +37,11 @@ pub fn sys_getsockname(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         }
         is_ip_socket = true;
     } else if let Some(socket) = file.as_any().downcast_ref::<crate::net::socket::UdpSocket>() {
-        // 2. 处理 UDP Socket
-        let port_lock = socket.local_port.lock();
-        if let Some(p) = *port_lock {
-            port = p;
-        } else {
-            let ep = socket.local_endpoint();
-            port = ep.port;
-            if let Some(smoltcp::wire::IpAddress::Ipv4(v4)) = ep.addr {
-                ip = v4.0;
-            }
+        let ep = socket.local_endpoint();
+        port = ep.port;
+        if let Some(smoltcp::wire::IpAddress::Ipv4(v4)) = ep.addr {
+            ip = v4.0;
         }
-        drop(port_lock);
         is_ip_socket = true;
     }
 

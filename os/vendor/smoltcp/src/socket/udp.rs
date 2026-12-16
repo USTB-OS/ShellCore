@@ -110,6 +110,7 @@ impl std::error::Error for RecvError {}
 #[derive(Debug)]
 pub struct Socket<'a> {
     endpoint: IpListenEndpoint,
+    peer: Option<IpEndpoint>,
     rx_buffer: PacketBuffer<'a>,
     tx_buffer: PacketBuffer<'a>,
     /// The time-to-live (IPv4) or hop limit (IPv6) value used in outgoing packets.
@@ -125,6 +126,7 @@ impl<'a> Socket<'a> {
     pub fn new(rx_buffer: PacketBuffer<'a>, tx_buffer: PacketBuffer<'a>) -> Socket<'a> {
         Socket {
             endpoint: IpListenEndpoint::default(),
+            peer: None,
             rx_buffer,
             tx_buffer,
             hop_limit: None,
@@ -233,6 +235,7 @@ impl<'a> Socket<'a> {
     pub fn close(&mut self) {
         // Clear the bound endpoint of the socket.
         self.endpoint = IpListenEndpoint::default();
+        self.peer = None;
 
         // Reset the RX and TX buffers of the socket.
         self.tx_buffer.reset();
@@ -452,9 +455,24 @@ impl<'a> Socket<'a> {
         Ok((length, endpoint))
     }
 
+    /// Set the remote address filter for a connected UDP socket.
+    pub fn set_peer(&mut self, peer: Option<IpEndpoint>) {
+        self.peer = peer;
+    }
+
+    /// Remote address filter, or None for an unconnected socket.
+    pub fn peer(&self) -> Option<IpEndpoint> {
+        self.peer
+    }
+
     pub(crate) fn accepts(&self, cx: &mut Context, ip_repr: &IpRepr, repr: &UdpRepr) -> bool {
         if self.endpoint.port != repr.dst_port {
             return false;
+        }
+        if let Some(peer) = self.peer {
+            if peer.port != repr.src_port || peer.addr != ip_repr.src_addr() {
+                return false;
+            }
         }
         if self.endpoint.addr.is_some()
             && self.endpoint.addr != Some(ip_repr.dst_addr())

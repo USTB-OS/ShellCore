@@ -53,9 +53,7 @@ pub fn sys_getpeername(fd: usize, addr: *mut u8, addrlen: *mut u32) -> isize {
         }
         return 0; // 成功
     } else if let Some(udp_sock) = file.as_any().downcast_ref::<crate::net::socket::UdpSocket>() {
-        // 1. 先加锁，再解开 Option
-        let ep_guard = udp_sock.remote_ep.lock();
-        if let Some(endpoint) = *ep_guard {
+        if let Some(endpoint) = udp_sock.peer() {
             // 2. 提取端口和 IP
             let port = endpoint.port;
             let ip = match endpoint.addr {

@@ -1135,12 +1135,26 @@ impl InterfaceInner {
         ip_payload: &'frame [u8],
     ) -> Option<Packet<'frame>> {
         #[cfg(feature = "socket-udp")]
-        for udp_socket in sockets
-            .items_mut()
-            .filter_map(|i| udp::Socket::downcast_mut(&mut i.socket))
         {
-            if udp_socket.accepts(self, &ip_repr, &udp_repr) {
-                udp_socket.process(self, meta, &ip_repr, &udp_repr, udp_payload);
+            // Prefer an exact peer match over a listener sharing its local port.
+            let mut listener = None;
+            for socket in sockets
+                .items_mut()
+                .filter_map(|i| udp::Socket::downcast_mut(&mut i.socket))
+            {
+                if !socket.accepts(self, &ip_repr, &udp_repr) {
+                    continue;
+                }
+                if socket.peer().is_some() {
+                    socket.process(self, meta, &ip_repr, &udp_repr, udp_payload);
+                    return None;
+                }
+                if listener.is_none() {
+                    listener = Some(socket);
+                }
+            }
+            if let Some(socket) = listener {
+                socket.process(self, meta, &ip_repr, &udp_repr, udp_payload);
                 return None;
             }
         }

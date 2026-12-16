@@ -1,13 +1,7 @@
 use super::*;
-lazy_static! {
-    static ref LOCAL_UDP_SOCKETS: Mutex<BTreeMap<u16, Arc<Mutex<VecDeque<(IpEndpoint, Vec<u8>)>>>>> =
-        Mutex::new(BTreeMap::new());
-}
+
 pub struct UdpSocket {
     pub handle: smoltcp::iface::SocketHandle,
-    //远端地址队列
-    pub remote_ep: Mutex<Option<IpEndpoint>>,
-    pub local_port: Mutex<Option<u16>>,
     pub read_waiters: Arc<crate::sync::MPSafeCell<crate::sync::WaitQueue>>,
     pub write_waiters: Arc<crate::sync::MPSafeCell<crate::sync::WaitQueue>>,
     pub recv_timeout: spin::Mutex<Option<core::time::Duration>>,
@@ -51,8 +45,6 @@ impl UdpSocket {
         drop(sockets);
         Self {
             handle,
-            remote_ep: Mutex::new(None),
-            local_port: Mutex::new(None),
             read_waiters: rx_waiters,
             write_waiters: tx_waiters,
             recv_timeout: spin::Mutex::new(None),
@@ -66,33 +58,32 @@ impl UdpSocket {
             actual_port = (crate::arch::timer::get_time_us() % 16384 + 49152) as u16;
         }
         match socket.bind(actual_port) {
-            Ok(_) => {
-                *self.local_port.lock() = Some(actual_port);
-                0
-            }
-            Err(_) => crate::errno::Errno::EADDRINUSE.as_isize(),
+            Ok(_) => 0,
+            Err(_) => Errno::EADDRINUSE.as_isize(),
         }
     }
+
+    pub fn peer(&self) -> Option<IpEndpoint> {
+        SOCKET_SET.exclusive_access().get::<udp::Socket>(self.handle).peer()
+    }
+
     pub fn connect(&self, remote_ep: IpEndpoint) -> isize {
-        let mut remote = self.remote_ep.lock();
-        *remote = Some(remote_ep);
-        let mut port_lock = self.local_port.lock();
-        if port_lock.is_none() {
-            // 分配临时端口
-            let ephemeral_port = (crate::arch::timer::get_time_us() % 16384 + 49152) as u16;
-            let mut sockets = crate::net::SOCKET_SET.exclusive_access();
-            let socket = sockets.get_mut::<smoltcp::socket::udp::Socket>(self.handle);
-            if socket.bind(ephemeral_port).is_ok() {
-                *port_lock = Some(ephemeral_port);
+        let mut sockets = SOCKET_SET.exclusive_access();
+        let socket = sockets.get_mut::<udp::Socket>(self.handle);
+        if !socket.is_open() {
+            let port = (crate::arch::timer::get_time_us() % 16384 + 49152) as u16;
+            if socket.bind(port).is_err() {
+                return Errno::EADDRINUSE.as_isize();
             }
         }
+        socket.set_peer(Some(remote_ep));
         0
     }
-    pub fn disconnect(&self) -> isize {
-        let mut remote = self.remote_ep.lock();
-        *remote = None;
-        0
+
+    pub fn disconnect(&self) {
+        SOCKET_SET.exclusive_access().get_mut::<udp::Socket>(self.handle).set_peer(None);
     }
+
     pub fn sendto(&self, buf: &[u8], remote_ep: IpEndpoint) -> isize {
         let mut sockets = crate::net::SOCKET_SET.exclusive_access();
         let socket = sockets.get_mut::<udp::Socket>(self.handle);
@@ -230,11 +221,7 @@ impl File for UdpSocket {
             current += copy_len;
         }
 
-        let remote = *self.remote_ep.lock();
-        if remote.is_none() {
-            return Err(Errno::EDESTADDRREQ);
-        }
-        let remote_ep = remote.unwrap();
+        let remote_ep = self.peer().ok_or(Errno::EDESTADDRREQ)?;
         loop {
             let mut sockets = crate::net::SOCKET_SET.exclusive_access();
             let socket = sockets.get_mut::<smoltcp::socket::udp::Socket>(self.handle);

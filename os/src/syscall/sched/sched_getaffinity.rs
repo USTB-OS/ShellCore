@@ -13,24 +13,14 @@ pub fn sys_sched_getaffinity(pid: isize, cpusetsize: usize, mask_ptr: *mut u8) -
         return EINVAL.as_isize();
     }
 
-    let task = crate::task::current_task().unwrap();
-    let target = if pid == 0 || pid as usize == task.getpid() || pid as usize == task.gettid() {
-        Some(task)
-    } else {
-        get_process(pid as usize).or_else(|| tid2task(pid as usize))
+    let target = match resolve_sched_task(pid) {
+        Ok(target) => target,
+        Err(errno) => return errno,
     };
-    let Some(target) = target else {
-        return ESRCH.as_isize();
-    };
-
-    let allowed = target.affinity();
+    let allowed = target.affinity() & crate::process::online_cpu_mask();
     let mm = current_user_mm();
-    let bytes = allowed.to_le_bytes();
-    for i in 0..KERNEL_CPUSET_BYTES {
-        if write_user(&mm, unsafe { mask_ptr.add(i) }, bytes[i]).is_err() {
-            return EFAULT.as_isize();
-        }
+    if write_user(&mm, mask_ptr.cast::<usize>(), allowed).is_err() {
+        return EFAULT.as_isize();
     }
-
     KERNEL_CPUSET_BYTES as isize
 }

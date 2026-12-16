@@ -365,7 +365,7 @@ fn select_task_rq(task: &Arc<TaskStruct>, source_cpu: usize, prefer_cpu: usize) 
     let (allowed, on_main_hart, task_weight) = {
         let inner = task.inner_exclusive_access();
         (
-            inner.sched.cpus_allowed,
+            inner.sched.cpus_allowed & online_cpu_mask(),
             inner.sched.on_main_hart,
             task_weight_from_value(inner.sched.se.load_weight),
         )
@@ -583,6 +583,13 @@ pub(super) fn fetch_task() -> Option<Arc<TaskStruct>> {
         }
         return Some(task);
     }
+}
+
+/// Only CPUs that have entered their scheduler loop can accept pinned tasks.
+pub(crate) fn online_cpu_mask() -> usize {
+    RQ_ARRAY.iter().enumerate().fold(0, |mask, (cpu, rq)| {
+        mask | ((rq.view.online.load(Ordering::Acquire) as usize) << cpu)
+    })
 }
 
 /// Mark a hart as available for placement after its scheduler loop starts.

@@ -11,7 +11,7 @@ const O_WRONLY: usize = 1;
 const O_CREAT: usize = 1 << 6;
 const O_TRUNC: usize = 1 << 9;
 const WAITBENCH_PATH: &str = "/tmp/waitbench\0";
-const WAITBENCH: &[u8] = include_bytes!("../../../benchmarks/build/waitbench");
+const WAITBENCH: &[u8] = include_bytes!("../../../tests/build/rv/benchmarks/waitbench");
 
 fn open_output() -> isize {
     syscall6(

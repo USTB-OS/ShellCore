@@ -11,7 +11,7 @@ const O_WRONLY: usize = 1;
 const O_CREAT: usize = 1 << 6;
 const O_TRUNC: usize = 1 << 9;
 const MMBENCH_PATH: &str = "/tmp/mmbench\0";
-const MMBENCH: &[u8] = include_bytes!("../../../benchmarks/build/mmbench");
+const MMBENCH: &[u8] = include_bytes!("../../../tests/build/rv/benchmarks/mmbench");
 
 fn open_output() -> isize {
     syscall6(

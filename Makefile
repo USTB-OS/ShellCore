@@ -248,7 +248,10 @@ SUITE_INIT = sh
 
 .PHONY: suites-rv suites-la list-suites-rv list-suites-la suite-kernel-rv suite-kernel-la
 suite-kernel-rv:
-	cd user && cargo build --release --target riscv64gc-unknown-none-elf --bin initproc_$(SUITE_INIT)
+ifneq ($(filter mmbench waitbench,$(SUITE_INIT)),)
+	$(MAKE) test-build-rv CASE=benchmarks/$(SUITE_INIT)
+endif
+	cd user && cargo build $(if $(filter mmbench waitbench,$(SUITE_INIT)),--features $(SUITE_INIT)) --release --target riscv64gc-unknown-none-elf --bin initproc_$(SUITE_INIT)
 	cp user/target/riscv64gc-unknown-none-elf/release/initproc_$(SUITE_INIT) os/src/arch/riscv/
 	$(MAKE) -C os kernel BOARD=virt MODE=release LOG=OFF INIT=$(SUITE_INIT)
 
@@ -311,3 +314,11 @@ run-linux-la: linux-la
 	qemu-system-loongarch64 $(linux_qemu) -bios "$(LA_EFI)" \
 		-kernel build/linux/la/arch/loongarch/boot/vmlinux.efi \
 		-device virtio-blk-pci,drive=x0
+
+# Standalone Linux ABI test programs. No kernel or disk image required.
+.PHONY: test-list test-build-rv test-build-la
+test-list test-build-rv test-build-la: export TEST_CASE := $(CASE)
+test-list test-build-rv test-build-la:
+	@python3 tests/build.py $(patsubst test-build-%,%,$@)
+
+include tests/benchmarks/embedded.mk

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 MODE=${1:-linux}
 ITERS=${2:-2000}
 PORT=${PORT:-18080}
@@ -12,9 +12,9 @@ NET_DEVICE=${NET_DEVICE:-}
 EMBEDDED=${EMBEDDED:-0}
 
 if [ "$MODE" = kernel ] && [ "$EMBEDDED" = 1 ]; then
-	make -C "$ROOT/benchmarks" kernel-waitbench
+	make -C "$ROOT" kernel-rv-waitbench
 else
-	make -C "$ROOT/benchmarks" waitbench
+	make -C "$ROOT" test-build-rv CASE=benchmarks/waitbench
 fi
 
 case "$MODE" in
@@ -28,7 +28,7 @@ linux)
 	;;
 kernel)
 	if [ "$EMBEDDED" = 1 ]; then
-		KERNEL=${KERNEL_IMAGE:-"$ROOT/benchmarks/build/kernel-rv-waitbench"}
+		KERNEL=${KERNEL_IMAGE:-"$ROOT/tests/build/rv/benchmarks/kernel-rv-waitbench"}
 	else
 		KERNEL=${KERNEL_IMAGE:-"$ROOT/kernel-rv"}
 	fi
@@ -59,7 +59,7 @@ HTTP_PID=""
 QMP_SOCKET=""
 WATCHER_PID=""
 if [ "$MODE" = linux ]; then
-	python3 -m http.server "$PORT" --bind 0.0.0.0 --directory "$ROOT/benchmarks/build" >"$HTTP_LOG" 2>&1 &
+	python3 -m http.server "$PORT" --bind 0.0.0.0 --directory "$ROOT/tests/build/rv/benchmarks" >"$HTTP_LOG" 2>&1 &
 	HTTP_PID=$!
 fi
 cleanup() {
@@ -128,7 +128,7 @@ else
 		printf '%s mkdir -p /tmp\n' "$BUSYBOX"
 		printf '%s stty -echo\n' "$BUSYBOX"
 		printf '%s base64 -d <<'\''WAITBENCH_BASE64_END'\'' | %s gzip -d -c > /tmp/waitbench\n' "$BUSYBOX" "$BUSYBOX"
-		gzip -9 -c "$ROOT/benchmarks/build/waitbench" | base64 |
+		gzip -9 -c "$ROOT/tests/build/rv/benchmarks/waitbench" | base64 |
 			perl -e '$| = 1; while (read STDIN, $buf, 76) { print $buf; select undef, undef, undef, 0.01; }'
 		printf 'WAITBENCH_BASE64_END\n'
 		printf '%s stty echo\n' "$BUSYBOX"

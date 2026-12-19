@@ -77,9 +77,9 @@
 
 ## 复现材料
 
-- 源码：`benchmarks/sysbench.c`（单线程）、`benchmarks/sysbench_mp.c`（并发）
-- 静态二进制：`benchmarks/build/sysbench*`（riscv64 static，可直接放进镜像执行）
-- 原始日志：`benchmarks/*.log`（kernel-* 为内核侧，linux-* 为 Alpine 侧）
+- 源码：`tests/benchmarks/sysbench.c`（单线程）、`tests/benchmarks/sysbench_mp.c`（并发）
+- 静态二进制：`tests/build/rv/benchmarks/sysbench*`（riscv64 static，可直接放进镜像执行）
+- 原始日志：`tests/benchmarks/*.log`（kernel-* 为内核侧，linux-* 为 Alpine 侧）
 
 ## 2026-08-06 追加：纯 CPU O(n^3) 对照（同 QEMU/宿主，宿主时间戳）
 
@@ -127,7 +127,7 @@ futex/mutex 路径与 Linux 基本同量级（1.2~2.5x）。注意：该结论�
 
 ### 2026-08-06 追加：单线程系统调用逐项对照（宿主时间戳，各自独占 QEMU）
 
-同一份 `sysbench_host.c`（见 `benchmarks/sysbench_host.c`），gcc -O2：
+同一份 `sysbench_host.c`（见 `tests/benchmarks/sysbench_host.c`），gcc -O2：
 
 | 阶段 | 内核 | Alpine | 比值 |
 |---|---:|---:|---:|
@@ -154,7 +154,7 @@ futex/mutex 路径与 Linux 基本同量级（1.2~2.5x）。注意：该结论�
 
 ### 2026-08-06 追加：8 进程 / 8 线程 syscall 对照（宿主时间戳，各自独占 QEMU）
 
-复用 `benchmarks/sysbench_mp.c`，nproc/threads=8：
+复用 `tests/benchmarks/sysbench_mp.c`，nproc/threads=8：
 
 | 模式 | 内核 | Alpine | 比值 |
 |---|---:|---:|---:|
@@ -214,7 +214,7 @@ futex/mutex 路径与 Linux 基本同量级（1.2~2.5x）。注意：该结论�
 
 ### 待补测例
 
-- `benchmarks/eventbench.c` 现有 eventfd / epoll+eventfd 两段不是有效的
+- `tests/benchmarks/eventbench.c` 现有 eventfd / epoll+eventfd 两段不是有效的
   ping-pong：eventfd 的一次 read 会取走累计计数，但测试固定 read `ITERS`
   次，writer 提前完成后会必然死等。修正为累计读取值直到总和达到 `ITERS`，
   或以第二个 eventfd 做每轮确认后，才能用于阻塞和调度验证。
@@ -227,7 +227,7 @@ futex/mutex 路径与 Linux 基本同量级（1.2~2.5x）。注意：该结论�
 
 ## 2026-08-09 waitbench：阻塞唤醒与 timeout 分解
 
-新增 `benchmarks/waitbench.c`。每一轮写端都必须收到确认后才能进入下一轮，
+新增 `tests/benchmarks/waitbench.c`。每一轮写端都必须收到确认后才能进入下一轮，
 避免 eventfd 计数合并把多次事件误当成一次；每个 phase 在子进程执行，因此
 一个不兼容路径不会遮蔽其余测量。它涵盖 futex、eventfd、ppoll/epoll+eventfd、
 ppoll/epoll+pipe，以及空 fd 集合的 1/5/10 ms timeout。
@@ -235,13 +235,13 @@ ppoll/epoll+pipe，以及空 fd 集合的 1/5/10 ms timeout。
 复跑命令（均为 RISC-V、`-m 2G -smp 8`）：
 
 ```sh
-NET_DEVICE=virtio-net-pci sh benchmarks/run_waitbench.sh linux 2000
-EMBEDDED=1 TIMEOUT=120 sh benchmarks/run_waitbench.sh kernel 2000
+NET_DEVICE=virtio-net-pci sh tests/benchmarks/run_waitbench.sh linux 2000
+EMBEDDED=1 TIMEOUT=120 sh tests/benchmarks/run_waitbench.sh kernel 2000
 ```
 
 内核模式把同一份静态 C ELF 包入临时 Rust initproc，再经正常 `exec` 启动。
 这样不依赖当前尚不完整的网卡 ioctl 或不可靠的串口大文件传输；测试内核在
-`benchmarks/build/kernel-rv-waitbench`，不会覆盖根目录的 `kernel-rv`。
+`tests/build/rv/benchmarks/kernel-rv-waitbench`，不会覆盖根目录的 `kernel-rv`。
 
 | phase | 自定义内核 | Alpine Linux | 内核/Linux |
 |---|---:|---:|---:|
@@ -271,14 +271,14 @@ EMBEDDED=1 TIMEOUT=120 sh benchmarks/run_waitbench.sh kernel 2000
 
 ## 2026-08-09 mmbench：共享地址空间 mmap 的缩放差距
 
-新增 `benchmarks/mmbench.c` 和 `benchmarks/run_mmbench.sh`。测试使用同一份
+新增 `tests/benchmarks/mmbench.c` 和 `tests/benchmarks/run_mmbench.sh`。测试使用同一份
 静态 RISC-V ELF，在 QEMU `-m 2G -smp 8` 上运行；参数固定为 5000 loops、
 8 workers。Linux 通过 Alpine initramfs 下载运行；自定义内核将 ELF 嵌入临时
-initproc，输出镜像为 `benchmarks/build/kernel-rv-mmbench`，不覆盖 `kernel-rv`。
+initproc，输出镜像为 `tests/build/rv/benchmarks/kernel-rv-mmbench`，不覆盖 `kernel-rv`。
 
 ```sh
-SMP=8 WORKERS=8 sh benchmarks/run_mmbench.sh linux 5000
-EMBEDDED=1 SMP=8 WORKERS=8 sh benchmarks/run_mmbench.sh kernel 5000
+SMP=8 WORKERS=8 sh tests/benchmarks/run_mmbench.sh linux 5000
+EMBEDDED=1 SMP=8 WORKERS=8 sh tests/benchmarks/run_mmbench.sh kernel 5000
 ```
 
 2026-08-09 后续复核发现，最初的共享线程 phase 将 `ops` 标为 400000，但线程函数

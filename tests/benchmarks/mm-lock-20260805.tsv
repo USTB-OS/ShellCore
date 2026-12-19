@@ -23,7 +23,7 @@ method:
 2. QEMU: -machine virt -smp 8 -m 16G -bios default，同一命令参数。
 3. 宿主侧 while-read + date +%s.%N 对串口每行打时间戳。
 4. 1cb5 = /tmp/bisect-kernels/kernel-1cb5，改动前的 mm 实现；current = kernel-rv (2026-08-05 17:04)。
-5. Linux 数值来自 benchmarks/RESULTS.md 之前同一 QEMU TCG 的 guest 测量，仅作参考。
+5. Linux 数值来自 tests/benchmarks/RESULTS.md 之前同一 QEMU TCG 的 guest 测量，仅作参考。
 
 conclusion:
 - 细粒度锁没有带来净收益，反而 mprotect_t_8 从 3.8s 恶化到 25.6s（6.8x）。

@@ -36,7 +36,9 @@
 │   └── src/bin/                  # initproc 等初始化程序
 ├── boot/                         # uImage 打包脚本等启动相关内容
 ├── toolkits/                     # 开发板烧写、测评镜像制作等工具
-├── benchmarks/                   # 性能基准与对比测试（mmbench、sysbench、iozone 等）
+├── tests/                        # 双架构用户态测试程序与构建工具
+│   ├── cases/                    # 功能测试
+│   └── benchmarks/               # 性能基准、运行脚本与历史结果
 ├── docs/                         # 参赛文档、日志与测试结果
 ├── sdcard-rv.img / sdcard-la.img # 构建产物：ext4 根文件系统镜像（构建后生成，不入库）
 ├── kernel-la                     # 构建产物：LoongArch 内核镜像（构建后生成，不入库）

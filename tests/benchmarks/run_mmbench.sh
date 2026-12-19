@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 MODE=${1:-linux}
 LOOPS=${2:-5000}
 WORKERS=${WORKERS:-8}
@@ -17,9 +17,9 @@ if [ "$MODE" = kernel ] && [ "$EMBEDDED" = 1 ]; then
 		echo "embedded kernel mode uses mmbench defaults: loops=5000 workers=8" >&2
 		exit 2
 	fi
-	make -C "$ROOT/benchmarks" kernel-mmbench
+	make -C "$ROOT" kernel-rv-mmbench
 else
-	make -C "$ROOT/benchmarks" mmbench
+	make -C "$ROOT" test-build-rv CASE=benchmarks/mmbench
 fi
 
 if [ "$MODE" = linux ]; then
@@ -35,7 +35,7 @@ else
 		exit 2
 	fi
 	if [ "$EMBEDDED" = 1 ]; then
-		KERNEL=${KERNEL_IMAGE:-"$ROOT/benchmarks/build/kernel-rv-mmbench"}
+		KERNEL=${KERNEL_IMAGE:-"$ROOT/tests/build/rv/benchmarks/kernel-rv-mmbench"}
 		USE_DISK=1
 	else
 		KERNEL=${KERNEL_IMAGE:-"$ROOT/kernel-rv"}
@@ -53,7 +53,7 @@ HTTP_PID=""
 
 if [ "$MODE" = linux ]; then
 	python3 -m http.server "$PORT" --bind 0.0.0.0 \
-		--directory "$ROOT/benchmarks/build" >"$HTTP_LOG" 2>&1 &
+		--directory "$ROOT/tests/build/rv/benchmarks" >"$HTTP_LOG" 2>&1 &
 	HTTP_PID=$!
 fi
 
@@ -121,7 +121,7 @@ fi
 		printf '%s mkdir -p /tmp\n' "$BUSYBOX"
 		printf '%s stty -echo\n' "$BUSYBOX"
 		printf '%s base64 -d <<'\''MMBENCH_BASE64_END'\'' | %s gzip -d -c > /tmp/mmbench\n' "$BUSYBOX" "$BUSYBOX"
-		gzip -9 -c "$ROOT/benchmarks/build/mmbench" | base64 |
+		gzip -9 -c "$ROOT/tests/build/rv/benchmarks/mmbench" | base64 |
 			perl -e '$| = 1; while (read STDIN, $buf, 76) { print $buf; select undef, undef, undef, 0.01; }'
 		printf 'MMBENCH_BASE64_END\n'
 		printf '%s stty echo\n' "$BUSYBOX"

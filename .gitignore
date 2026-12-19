@@ -76,3 +76,4 @@ boot/busybox
 benchmarks/build/
 *.qcow2*
 ref/
+/build/linux/

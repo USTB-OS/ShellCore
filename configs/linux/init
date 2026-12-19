@@ -1,0 +1,37 @@
+#!/bin/sh
+set -e
+export PATH=/bin:/sbin
+bb=/bin/busybox
+$bb mount -t devtmpfs devtmpfs /dev
+$bb mount -t ext4 /dev/vda /root
+cd /root
+$bb mkdir -p dev proc sys tmp bin sbin lib
+$bb chmod 1777 tmp
+$bb ln -sf /musl/busybox bin/sh
+$bb ln -sf /musl/busybox bin/busybox
+# The contest binaries request absolute loader paths on both architectures.
+$bb ln -s lib lib64
+$bb mkdir -p usr
+$bb ln -s /lib usr/lib64
+for file in /root/glibc/lib/*; do
+    $bb ln -s "${file#/root}" "lib/${file##*/}"
+done
+case "$($bb uname -m)" in
+    riscv64) loader=ld-musl-riscv64-sf.so.1 ;;
+    loongarch64) loader=ld-musl-loongarch-lp64d.so.1 ;;
+esac
+$bb ln -s /musl/lib/libc.so "lib/$loader"
+$bb mount -t proc proc proc
+$bb mount -t sysfs sysfs sys
+$bb mount -o move /dev dev
+exec $bb switch_root . /bin/sh -c '
+    /bin/busybox --install -s /bin
+    mkdir -p /dev/pts /dev/shm
+    mount -t devpts devpts /dev/pts
+    mount -t tmpfs tmpfs /dev/shm
+    cd /musl
+    echo "Linux ready on $(uname -m) | exit to power off"
+    setsid cttyhack sh -i
+    sync
+    poweroff -f
+'

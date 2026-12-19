@@ -4,14 +4,23 @@ FROM debian:trixie-slim
 # The LoongArch virtio-net-pci device uses the ROM from ipxe-qemu.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+        bc \
+        bison \
         build-essential \
         ca-certificates \
         curl \
+        e2fsprogs \
+        flex \
+        gcc-loongarch64-linux-gnu \
         gcc-riscv64-linux-gnu \
         gdb-multiarch \
         git \
         ipxe-qemu \
         libc6-dev-riscv64-cross \
+        libc6-dev-loong64-cross \
+        libelf-dev \
+        libssl-dev \
+        qemu-efi-loongarch64 \
         python3 \
         qemu-system-misc \
         qemu-system-riscv \

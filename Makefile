@@ -269,3 +269,45 @@ regression-rv regression-la:
 	$(MAKE) suite-kernel-$(lastword $(subst -, ,$@)) SUITE_INIT=mmtest
 	python3 scripts/image_suites.py $(if $(filter %-rv,$@),rv "$(RV_IMAGE)",la "$(LA_IMAGE)") \
 		--regression --timeout "$(SUITE_TIMEOUT)" --mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"
+
+# Linux reference kernels, kept separate from the competition build.
+LINUX_JOBS ?= $(shell nproc)
+LINUX_MEM ?= $(SUITE_MEM)
+LINUX_SMP ?= $(SUITE_SMP)
+LA_EFI ?= /usr/share/qemu-efi-loongarch64/QEMU_EFI.fd
+linux_out = $(CURDIR)/build/linux/$(linux_platform)
+linux_make = $(MAKE) -C linux O=$(linux_out) ARCH=$(linux_arch) CROSS_COMPILE=$(linux_prefix)-linux-gnu-
+
+.PHONY: linux-rv linux-la run-linux-rv run-linux-la
+linux-rv: linux_platform = rv
+linux-rv: linux_arch = riscv
+linux-rv: linux_prefix = riscv64
+linux-rv: linux_target = Image
+linux-la: linux_platform = la
+linux-la: linux_arch = loongarch
+linux-la: linux_prefix = loongarch64
+linux-la: linux_target = vmlinux.efi
+linux-rv linux-la:
+	@test -f linux/Makefile || { echo 'Run git submodule update --init --depth 1 linux'; exit 1; }
+	$(linux_make) KCONFIG_ALLCONFIG=$(CURDIR)/configs/linux/virt.config alldefconfig
+	$(linux_make) -j$(LINUX_JOBS) $(linux_target)
+
+linux_qemu = -machine virt -m $(LINUX_MEM) -smp $(LINUX_SMP) -nographic -nic none \
+	-no-reboot -snapshot -drive file="$(linux_disk)",if=none,format=raw,id=x0 \
+	-initrd build/linux/$(linux_platform)/initramfs.cpio -append "console=ttyS0,115200"
+
+run-linux-rv: linux_platform = rv
+run-linux-rv: linux_disk = $(RV_IMAGE)
+run-linux-rv: linux-rv
+	sh scripts/linux-initramfs.sh build/linux/rv "$(RV_IMAGE)"
+	qemu-system-riscv64 $(linux_qemu) -bios default \
+		-kernel build/linux/rv/arch/riscv/boot/Image \
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+
+run-linux-la: linux_platform = la
+run-linux-la: linux_disk = $(LA_IMAGE)
+run-linux-la: linux-la
+	sh scripts/linux-initramfs.sh build/linux/la "$(LA_IMAGE)"
+	qemu-system-loongarch64 $(linux_qemu) -bios "$(LA_EFI)" \
+		-kernel build/linux/la/arch/loongarch/boot/vmlinux.efi \
+		-device virtio-blk-pci,drive=x0

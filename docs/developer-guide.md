@@ -15,6 +15,21 @@
 
 [根 Makefile](../Makefile) 负责构建用户程序、复制到架构目录、构建内核、复制最终产物。[os/build.rs](../os/build.rs) 将 `INIT`、`BOARD`、`LOG` 转为条件编译配置。[process/init.rs](../os/src/process/init.rs) 用 `include_bytes!` 嵌入选定的用户 ELF。**只重编内核可能用到旧 PID 1**。改动 `user/` 后从根目录运行对应完整目标。套件目标直接使用 `os/target/` 下的 ELF，不能据此推断根目录两个提交产物已更新。
 
+### Linux 参考内核
+
+首次使用时重建 Dev Container，并在仓库根目录执行 `git submodule update --init --depth 1 linux`。将解压后的比赛镜像放在根目录。
+
+| QEMU virt 平台 | 仅编译 | 编译并启动 | 默认磁盘 |
+| --- | --- | --- | --- |
+| RISC-V 64 | `make linux-rv` | `make run-linux-rv` | `sdcard-rv.img` |
+| LoongArch64 | `make linux-la` | `make run-linux-la` | `sdcard-la.img` |
+
+默认使用 2 核、2 GiB 内存，未连接虚拟网卡。可用 `make run-linux-rv LINUX_SMP=1 LINUX_MEM=2G LINUX_JOBS=8` 调整核数、内存和编译并行度。磁盘路径由 `RV_IMAGE`、`LA_IMAGE` 指定。LoongArch 通过 `LA_EFI` 指定的 EDK II 固件加载 EFI 内核。
+
+构建使用 [virt.config](../configs/linux/virt.config) 和 Linux 的 `alldefconfig`，输出到 `build/linux/{rv,la}/`。持久配置请修改配置片段，生成的 `.config` 会在下次构建时刷新。LoongArch 使用默认的 16 KiB 页，比较内存性能时应记录页大小。
+
+[启动脚本](../scripts/linux-initramfs.sh) 从无分区 ext4 镜像提取静态 `/musl/busybox`，用内核构建出的 `gen_init_cpio` 生成 initramfs。[init](../configs/linux/init) 挂载 `/dev/vda`，准备动态链接器路径并切换根文件系统。进入 `/musl` 后可执行 `./lua date.lua`、`/glibc/netperf -V`，输入 `exit` 关机。QEMU 使用临时快照，关机后磁盘写入全部丢弃。
+
 ### 从上电到第一个任务
 
 1. [rust_main](../os/src/main.rs) 进入 [boot::start](../os/src/boot.rs)。主核通过原子操作选出，清 BSS，初始化日志和 MM。LoongArch 还会先执行平台内存初始化。

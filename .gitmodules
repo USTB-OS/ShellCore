@@ -1,0 +1,5 @@
+[submodule "linux"]
+	path = linux
+	url = https://github.com/gregkh/linux.git
+	branch = linux-6.6.y
+	shallow = true

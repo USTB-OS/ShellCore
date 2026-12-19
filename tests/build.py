@@ -97,6 +97,7 @@ def main(action):
                       or k.startswith(selector + "/"))
     if not selected:
         sys.exit(f"No matching tests for CASE={selector}")
+    outputs = {}
     for name in selected:
         path, kind = programs[name]
         if action == "test-list":
@@ -118,7 +119,9 @@ def main(action):
             verify(out, machine)
         else:
             project(path, kind, action, triple, prefix, machine, out)
+        outputs[name] = out
         print(f"OK {machine} tests/{out}", flush=True)
+    return outputs
 
 
 if __name__ == "__main__":

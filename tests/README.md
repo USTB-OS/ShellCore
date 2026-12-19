@@ -1,6 +1,6 @@
-# 用户态测试程序构建
+# 用户态测试程序构建与运行
 
-在仓库根目录运行。此阶段只构建 Linux ABI 静态 ELF，不启动 QEMU，不修改磁盘镜像。
+在仓库根目录运行。每个架构有独立的 ext4 测试盘，ShellCore 和 Linux 挂载同一路径，执行同一份 Linux ABI 静态 ELF。
 
 需要 Python 3.11+、GNU Make、binutils 的 readelf、对应架构的交叉 GCC 和静态 glibc。Rust 使用仓库指定的工具链，首次使用时安装 Linux 目标。
 
@@ -13,7 +13,33 @@ make test-build-rv CASE=syscall
 make test-build-la CASE=fs/file_io
 ```
 
-例如，最后一条命令生成 `tests/build/la/fs/file_io`。运行器尚未接入，编译成功只表示产物通过 ELF 检查。两种架构的输出互相独立。
+例如，最后一条命令生成 `tests/build/la/fs/file_io`。test-build 只编译并校验 ELF。两种架构的输出互相独立。
+
+## 共享测试镜像
+
+运行目标会自动构建镜像和所需内核。也可以只打包镜像。
+
+```sh
+make test-image-rv
+make test-image-la
+make test-run-rv CASE=syscall/getpid
+make test-linux-rv CASE=syscall/getpid
+make test-both-rv CASE=fs/file_io
+make test-both-la CASE=fs/file_io
+make test-both-rv CASE=benchmarks/waitbench TEST_ARGS="10"
+```
+
+| 目标后缀 | 测试盘 | 日志目录 |
+| --- | --- | --- |
+| rv | tests/build/rv/tests.img | tests/build/rv/logs/ |
+| la | tests/build/la/tests.img | tests/build/la/logs/ |
+
+- test-run 运行 ShellCore，test-linux 运行 Linux，test-both 依次执行两者。两种架构都支持这三个目标。每个程序在独立的 QEMU 快照中从根目录启动，路径为 `/tests/<用例名>`。运行写入在退出后丢弃。
+- 镜像始终包含本架构全部可用测试。运行时 CASE 仅选择要执行的程序或目录，省略时执行全部，含耗时基准。TEST_ARGS 只适用于单个程序，可用引号分组，限可打印 ASCII。
+- 可设置 SUITE_MEM、SUITE_SMP、SUITE_TIMEOUT，默认分别为 2G、2 和 600 秒。启动等待上限另计 60 秒。非零退出、超时或 QEMU 异常退出会让目标失败。串口日志按内核和用例名保存，同名覆盖。退出码不校验性能数值。
+- 需要 e2fsprogs 的 mkfs.ext4 和 debugfs，无需 sudo 或挂载宿主机文件系统。默认只从 RV_IMAGE 或 LA_IMAGE 读取 /musl/busybox，也可用 TEST_BUSYBOX 指定对应架构的静态 BusyBox。运行阶段只挂载 tests.img。Linux 的 initramfs 由同一镜像提取 BusyBox 生成，用于挂载测试盘并切换根目录。
+- 默认容量为 256 MiB，使用 TEST_IMAGE_MB 修改。镜像中的 /tests.manifest 记录架构、容量、打包脚本及程序的 SHA-256。输入未变时复用已有镜像。重建时只打包当前构建清单内的 ELF，成功后替换旧镜像。
+- 运行需要对应架构的 QEMU。Linux 目标要求已初始化 linux 子模块，LoongArch Linux 还需要 LA_EFI 指向可用的 UEFI 固件。原有比赛镜像使用 suites-rv 和 suites-la 入口。
 
 ## 新增程序
 

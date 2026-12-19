@@ -322,3 +322,29 @@ test-list test-build-rv test-build-la:
 	@python3 tests/build.py $(patsubst test-build-%,%,$@)
 
 include tests/benchmarks/embedded.mk
+
+# One test disk per architecture, shared by both kernels.
+TEST_IMAGE_MB ?= 256
+.PHONY: test-image-rv test-image-la
+export TEST_BUSYBOX
+test-image-rv test-image-la:
+	@python3 tests/image.py $(if $(filter test-image-rv,$@),rv "$(RV_IMAGE)",la "$(LA_IMAGE)") --size "$(TEST_IMAGE_MB)"
+
+test-program-targets := test-run-rv test-run-la test-linux-rv test-linux-la test-both-rv test-both-la
+.PHONY: $(test-program-targets) test-initrd-rv test-initrd-la
+test-run-rv test-both-rv: suite-kernel-rv test-image-rv
+test-run-la test-both-la: suite-kernel-la test-image-la
+test-linux-rv test-both-rv: test-initrd-rv
+test-linux-la test-both-la: test-initrd-la
+
+test-initrd-rv: linux-rv test-image-rv
+test-initrd-la: linux-la test-image-la
+test-initrd-rv test-initrd-la: test_arch = $(lastword $(subst -, ,$@))
+test-initrd-rv test-initrd-la:
+	sh scripts/linux-initramfs.sh build/linux/$(test_arch) tests/build/$(test_arch)/tests.img tests/build/$(test_arch)/initramfs.cpio
+
+$(test-program-targets): test_arch = $(lastword $(subst -, ,$@))
+$(test-program-targets): test_mode = $(word 2,$(subst -, ,$@))
+$(test-program-targets):
+	python3 scripts/run_tests.py $(test_arch) $(test_mode) --la-efi "$(LA_EFI)" \
+		--timeout "$(SUITE_TIMEOUT)" --mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"

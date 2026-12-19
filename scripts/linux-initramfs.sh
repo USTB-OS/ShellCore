@@ -18,4 +18,4 @@ file /bin/busybox $tmp/busybox 0755 0 0
 slink /bin/sh busybox 0777 0 0
 file /init configs/linux/init 0755 0 0
 END
-"$out/usr/gen_init_cpio" "$tmp/list" >"$out/initramfs.cpio"
+"$out/usr/gen_init_cpio" "$tmp/list" >"${3:-$out/initramfs.cpio}"

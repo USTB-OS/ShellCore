@@ -22,7 +22,7 @@ if [ "$mode" != kernel ] || [ "$args" != "$defaults" ]; then
     echo "EMBEDDED=1 requires kernel mode and default arguments ($defaults)" >&2
     exit 2
 fi
-make "kernel-rv-$name" test-image-rv
+make "kernel-rv-$name" test-image-rv LIBC=static LINK=static
 base=tests/build/rv
 log="$base/logs/embedded/benchmarks/$name.log"
 mkdir -p "$(dirname "$log")"

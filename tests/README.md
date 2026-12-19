@@ -1,6 +1,6 @@
 # 用户态测试程序构建与运行
 
-在仓库根目录运行。每个架构有独立的 ext4 测试盘，ShellCore 和 Linux 挂载同一路径，执行同一份 Linux ABI 静态 ELF。
+在仓库根目录运行。每个架构有独立的 ext4 测试盘，ShellCore 和 Linux 挂载同一路径，执行同一份 Linux ABI ELF。默认使用静态 glibc，支持 glibc 和 musl 分别进行静态或动态链接。
 
 需要 Python 3.11+、GNU Make、binutils 的 readelf、对应架构的交叉 GCC 和静态 glibc。Rust 使用仓库指定的工具链，首次使用时安装 Linux 目标。
 
@@ -14,6 +14,19 @@ make test-build-la CASE=fs/file_io
 ```
 
 例如，最后一条命令生成 `tests/build/la/fs/file_io`。test-build 只编译并校验 ELF。两种架构的输出互相独立。
+
+## 选择 libc 和链接方式
+
+```sh
+rustup target add riscv64gc-unknown-linux-musl loongarch64-unknown-linux-musl
+make test-build-rv LIBC=musl LINK=static CASE=syscall/getpid
+make test-both-la LIBC=musl LINK=static CASE=fs/file_io
+make test-build-rv LIBC=musl LINK=dynamic CASE=syscall/getpid
+make test-build-la LIBC=glibc CASE=fs/file_io
+make test-both-rv LIBC=musl CASE=fs/file_io
+```
+
+所有 test-build、test-image、test-run、test-linux 和 test-both 目标都接受 `LIBC` 和 `LINK`。不传参数或传 `LIBC=static` 等价于 `LIBC=glibc LINK=static`，沿用原路径。静态 musl 使用 `LIBC=musl LINK=static`，产物保存在 `tests/build/musl-static/<rv或la>/`。单独传 `LIBC=musl` 或 `LIBC=glibc` 时默认 `LINK=dynamic`。动态模式的产物、镜像和日志位于 `tests/build/<musl或glibc>/<rv或la>/`。打包时按 PT_INTERP 和 DT_NEEDED 递归收集目标库。musl 使用本地编译的 1.2.5 运行库，glibc 使用目标 GCC 的库。首次安装、离线准备和 ELF 检查见 [开发手册](../docs/开发手册.md#选择链接方式)。
 
 ## 共享测试镜像
 
@@ -44,7 +57,7 @@ make test-both-rv CASE=benchmarks/waitbench TEST_ARGS="10"
 ## 新增程序
 
 - 在 `tests/cases/` 下放置带 main 的单文件 `.c` 或 `.rs`。例如 `cases/syscall/getpid.c` 的用例名为 `syscall/getpid`。目录和文件主名可用英文字母、数字、下划线和连字符。用例名必须唯一。
-- 单文件 C 使用 GCC、-O2、-pthread 和 -static。Rust 使用 2021 edition、标准库和静态 CRT。Make 根据编译器生成的依赖文件跟踪本地头文件和 Rust 引用文件。
+- 单文件 C 使用 GCC、-O2 和 -pthread。Rust 使用 2021 edition 和标准库。LIBC 选择运行库，LINK 选择链接方式。Make 根据编译器生成的依赖文件跟踪本地头文件和 Rust 引用文件。
 - `CASE` 可以是完整用例名或所在目录，省略时选择全部。所有产物都检查 ELF64、目标架构、入口、解释器和动态库依赖。
 
 ## 导入已有源码
@@ -52,7 +65,7 @@ make test-both-rv CASE=benchmarks/waitbench TEST_ARGS="10"
 把可信的项目放到 `tests/external/<项目名>/`，使用 `CASE=external/<项目名>`。发现 Cargo.toml 或 Makefile 后，整个目录作为一个程序，内部源文件不会重复注册。两者同时存在时使用 Cargo。构建会执行项目的构建脚本。
 
 - Cargo 项目需有一个与 package.name 同名的二进制，或通过 package.default-run 指定。Cargo 使用 release 配置和独立的目标目录。
-- Make 项目需自包含，默认目标生成与目录同名的可执行文件，并接受 CC、CROSS_COMPILE 和 LDFLAGS=-static。请导入干净的源码。为隔离双架构的中间文件，每次都复制到临时目录构建。
+- Make 项目需自包含，默认目标生成与目录同名的可执行文件，并使用传入的 CC 和 LDFLAGS。静态模式传入 -static，动态模式传入空的 LDFLAGS。musl 必须用 CC 指定的包装器来链接。请导入干净的源码。为隔离双架构的中间文件，每次都复制到临时目录构建。
 - 独立源文件可直接复制或使用符号链接。
 
 ## 性能基准

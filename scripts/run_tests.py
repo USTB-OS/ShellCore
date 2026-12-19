@@ -1,4 +1,4 @@
-"""Execute static user programs from the same ext4 disk on either or both kernels."""
+"""Execute user programs from the same ext4 disk on either or both kernels."""
 import argparse
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arch", choices=("rv", "la"))
     parser.add_argument("mode", choices=("run", "linux", "both"))
+    parser.add_argument("--base", type=Path)
     parser.add_argument("--la-efi")
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--mem", default="2G")
@@ -21,7 +22,7 @@ def main():
     args = parser.parse_args()
     if min(args.timeout, args.smp) < 1:
         parser.error("timeout and smp must be positive")
-    base = Path("tests/build") / args.arch
+    base = args.base or Path("tests/build") / args.arch
     args.image = base / "tests.img"
     os.environ["PATH"] += ":/usr/sbin"
     manifest = subprocess.check_output(["debugfs", "-R", "cat /tests.manifest", args.image],

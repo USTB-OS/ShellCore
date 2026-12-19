@@ -249,7 +249,7 @@ SUITE_INIT = sh
 .PHONY: suites-rv suites-la list-suites-rv list-suites-la suite-kernel-rv suite-kernel-la
 suite-kernel-rv:
 ifneq ($(filter mmbench waitbench,$(SUITE_INIT)),)
-	$(MAKE) test-build-rv CASE=benchmarks/$(SUITE_INIT)
+	$(MAKE) test-build-rv CASE=benchmarks/$(SUITE_INIT) LIBC=static LINK=static
 endif
 	cd user && cargo build $(if $(filter mmbench waitbench,$(SUITE_INIT)),--features $(SUITE_INIT)) --release --target riscv64gc-unknown-none-elf --bin initproc_$(SUITE_INIT)
 	cp user/target/riscv64gc-unknown-none-elf/release/initproc_$(SUITE_INIT) os/src/arch/riscv/
@@ -315,6 +315,12 @@ run-linux-la: linux-la
 		-kernel build/linux/la/arch/loongarch/boot/vmlinux.efi \
 		-device virtio-blk-pci,drive=x0
 
+LIBC ?= static
+export LIBC
+test_link = $(or $(LINK),$(if $(filter static,$(LIBC)),static,dynamic))
+test_variant = $(if $(filter static,$(test_link)),$(if $(filter musl,$(LIBC)),musl-static/),$(LIBC)/)
+test_base = tests/build/$(test_variant)$(test_arch)
+
 # Standalone Linux ABI test programs. No kernel or disk image required.
 .PHONY: test-list test-build-rv test-build-la
 test-list test-build-rv test-build-la: export TEST_CASE := $(CASE)
@@ -341,10 +347,10 @@ test-initrd-rv: linux-rv test-image-rv
 test-initrd-la: linux-la test-image-la
 test-initrd-rv test-initrd-la: test_arch = $(lastword $(subst -, ,$@))
 test-initrd-rv test-initrd-la:
-	sh scripts/linux-initramfs.sh build/linux/$(test_arch) tests/build/$(test_arch)/tests.img tests/build/$(test_arch)/initramfs.cpio
+	sh scripts/linux-initramfs.sh build/linux/$(test_arch) $(test_base)/tests.img $(test_base)/initramfs.cpio
 
 $(test-program-targets): test_arch = $(lastword $(subst -, ,$@))
 $(test-program-targets): test_mode = $(word 2,$(subst -, ,$@))
 $(test-program-targets):
-	python3 scripts/run_tests.py $(test_arch) $(test_mode) --la-efi "$(LA_EFI)" \
+	python3 scripts/run_tests.py $(test_arch) $(test_mode) --base "$(test_base)" --la-efi "$(LA_EFI)" \
 		--timeout "$(SUITE_TIMEOUT)" --mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"

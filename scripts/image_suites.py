@@ -31,7 +31,7 @@ def qemu(args, *, linux=False):
             command += ["-bios", args.la_efi]
         boot = "riscv/boot/Image" if rv else "loongarch/boot/vmlinux.efi"
         kernel = f"build/linux/{args.arch}/arch/{boot}"
-        command += ["-initrd", f"tests/build/{args.arch}/initramfs.cpio",
+        command += ["-initrd", str(args.image.with_name("initramfs.cpio")),
                     "-append", "console=ttyS0,115200"]
     return command + [
         "-kernel", kernel, "-m", args.mem,

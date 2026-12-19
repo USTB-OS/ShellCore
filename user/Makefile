@@ -35,7 +35,7 @@ CARGO_BUILD += --features $(INIT)
 binary: embedded-benchmark
 .PHONY: embedded-benchmark
 embedded-benchmark:
-	$(MAKE) -C .. test-build-rv CASE=benchmarks/$(INIT)
+	$(MAKE) -C .. test-build-rv CASE=benchmarks/$(INIT) LIBC=static LINK=static
 endif
 endif
 

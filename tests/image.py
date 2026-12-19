@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,8 +17,43 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def runtime(arch, programs):
+    """Resolve PT_INTERP and the transitive DT_NEEDED set using the target toolchain."""
+    if build.LINK == "static":
+        return {}
+    files = {}
+    pending = list(programs.values())
+    gcc = build.TARGETS[arch][1] + "-gcc"
+    while pending:
+        elf = pending.pop()
+        info = subprocess.check_output(["readelf", "-lWd", elf], text=True,
+                                       env=dict(os.environ, LC_ALL="C"))
+        paths = re.findall(r"Requesting program interpreter: ([^\]]+)", info)
+        paths += ["/lib/" + name for name in re.findall(r"\(NEEDED\).*?\[(.+?)\]", info)]
+        for dest in paths:
+            if dest in files:
+                continue
+            if not re.fullmatch(r"/lib(?:64)?/[a-zA-Z0-9_+-][a-zA-Z0-9_.+-]*", dest):
+                sys.exit(f"Unsupported library path {dest} in {elf}")
+            name = Path(dest).name
+            if build.LIBC == "musl":
+                lib = Path("build/toolchains") / arch / "lib" / name
+                if name.startswith("ld-musl-"):
+                    lib = lib.with_name("libc.so")
+            else:
+                lib = Path(subprocess.check_output([gcc, "-print-file-name=" + name],
+                                                    text=True).strip())
+                if not lib.is_absolute():
+                    sys.exit(f"{gcc} cannot resolve {name} for {elf}")
+            if not lib.is_file():
+                sys.exit(f"Missing {lib} required by {elf}")
+            files[dest] = lib
+            pending.append(lib)
+    return files
+
+
 def pack(arch, programs, seed, busybox, size):
-    disk = Path("build") / arch / "tests.img"
+    disk = build.output_dir(arch) / "tests.img"
     with tempfile.TemporaryDirectory(dir=disk.parent) as tmp:
         root = Path(tmp) / "root"
         for folder in ("musl", "bin", "dev", "proc", "sys", "tmp", "tests"):
@@ -37,6 +73,9 @@ def pack(arch, programs, seed, busybox, size):
 
         # Compare the actual input bytes, so separate kernel runs reuse one disk.
         manifest = [f"{arch} {size} {digest(Path(__file__))}", f"{digest(bb)} /musl/busybox"]
+        libraries = runtime(arch, programs)
+        for dest, lib in sorted(libraries.items()):
+            manifest.append(f"{digest(lib)} {dest}")
         for name, elf in programs.items():
             manifest.append(f"{digest(elf)} /tests/{name}")
         contents = "\n".join(manifest) + "\n"
@@ -47,8 +86,9 @@ def pack(arch, programs, seed, busybox, size):
                 print(f"Reusing tests/{disk} ({len(programs)} programs)")
                 return
         (root / "tests.manifest").write_text(contents)
-        for name, elf in programs.items():
-            dest = root / "tests" / name
+        files = {f"/tests/{name}": elf for name, elf in programs.items()}
+        for name, elf in (files | libraries).items():
+            dest = root / name.lstrip("/")
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(elf, dest)
             dest.chmod(0o755)

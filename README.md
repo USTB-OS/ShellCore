@@ -141,5 +141,3 @@ make gdb-rv
 
 make gdb-la
 ```
-
-在两个终端中先运行对应架构的 `make debug-*`，再运行 `make gdb-*`。**当前 `debug-la` 没有启用快照**，对原始镜像的写入会保留。调试前请给 QEMU 命令加上 `-snapshot` 或使用单独的磁盘副本。

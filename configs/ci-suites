@@ -2,7 +2,7 @@
 basic
 busybox
 lua
-libctest
+# libctest
 libcbench
 # cyclictest
 # iperf

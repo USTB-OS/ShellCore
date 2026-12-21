@@ -21,7 +21,7 @@ make suites-la LA_IMAGE=/path/to/la.img SUITES=basic,busybox SUITE_LIBC=musl
 make suites-rv RV_IMAGE=/path/to/rv.img SUITES=all SUITE_TIMEOUT=1800
 ```
 
-默认读取 `sdcard-rv.img` 和 `sdcard-la.img`。运行器先在客机内枚举 `/musl` 和 `/glibc` 的 `*_testcode.sh`，进入脚本所在目录后用 `sh` 执行。
+运行 `make download-images` 准备镜像。默认读取 `images/sdcard-rv.img` 和 `images/sdcard-la.img`，兼容仓库根目录的旧路径。运行器先在客机内枚举 `/musl` 和 `/glibc` 的 `*_testcode.sh`，进入脚本所在目录后用 `sh` 执行。
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |

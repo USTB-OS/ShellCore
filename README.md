@@ -40,7 +40,7 @@
 │   ├── cases/                    # 功能测试
 │   └── benchmarks/               # 性能基准、运行脚本与历史结果
 ├── docs/                         # 参赛文档、日志与测试结果
-├── sdcard-rv.img / sdcard-la.img # 构建产物：ext4 根文件系统镜像（构建后生成，不入库）
+├── images/                       # 初赛镜像、下载脚本和版本校验清单
 ├── kernel-la                     # 构建产物：LoongArch 内核镜像（构建后生成，不入库）
 └── ...
 ```
@@ -73,16 +73,17 @@
 ```bash
 git clone https://github.com/via-crucis462/_2026os.git
 ```
-2. 安装vscode插件devcontainer
-    - 然后按住Ctrl + shift + p，搜索devcontainer插件并点击Reopen in ...
-3. 在项目根目录放置比赛文件镜像（目前只支持EXT4）
-```txt
-    _2026os/
-    ├── Makefile
-    ├── os/
-    ├── user/
-    ├── sdcard-rv.img
-    └── sdcard-la.img
+2. 用 VS Code 打开仓库，安装 Dev Containers 扩展，按 `Ctrl+Shift+P` 执行 `Dev Containers: Reopen in Container`。已有容器可执行 `Dev Containers: Rebuild Container`。
+
+   首次构建需要联网。Docker BuildKit 按 `rust-toolchain.toml` 安装 Rust 工具链，默认使用 RsProxy。出现 `downloading 10 components` 后，每 15 秒会打印下载缓存目录的大小。这个数字包含之前的缓存，安装时可能下降。单次安装最长 10 分钟，失败后重试一次，再尝试 Rust 官方源。中断后可直接重新构建，保留 BuildKit 缓存即可复用已下载的数据。
+
+   如需查看完整构建日志，在仓库根目录运行 `docker build --progress=plain -f .devcontainer/Dockerfile .`。可通过构建参数 `RUSTUP_DIST_SERVER` 和 `RUSTUP_UPDATE_ROOT` 指定其他镜像。工具链和 `cargo-binutils` 安装完成后，内核和用户程序从 `os/vendor` 离线读取 Cargo 依赖。
+
+3. 将比赛方提供的 `sdcard-rv.img.xz` 和 `sdcard-la.img.xz` 放到 `images/`，或使用已发布的 Release 或镜像源。详见[镜像管理](images/README.md)。
+
+```sh
+make download-images
+make verify-images
 ```
 
 通过

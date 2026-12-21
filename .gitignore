@@ -78,3 +78,5 @@ boot/busybox
 ref/
 /build/linux/
 /tests/build/
+
+/images/.prepare.*/

@@ -21,8 +21,8 @@
 
 | QEMU virt 平台 | 仅编译 | 编译并启动 | 默认磁盘 |
 | --- | --- | --- | --- |
-| RISC-V 64 | `make linux-rv` | `make run-linux-rv` | `sdcard-rv.img` |
-| LoongArch64 | `make linux-la` | `make run-linux-la` | `sdcard-la.img` |
+| RISC-V 64 | `make linux-rv` | `make run-linux-rv` | `images/sdcard-rv.img` |
+| LoongArch64 | `make linux-la` | `make run-linux-la` | `images/sdcard-la.img` |
 
 默认使用 2 核、2 GiB 内存，未连接虚拟网卡。可用 `make run-linux-rv LINUX_SMP=1 LINUX_MEM=2G LINUX_JOBS=8` 调整核数、内存和编译并行度。磁盘路径由 `RV_IMAGE`、`LA_IMAGE` 指定。LoongArch 通过 `LA_EFI` 指定的 EDK II 固件加载 EFI 内核。
 
@@ -298,7 +298,7 @@ FileDescriptorTable
 
 在根目录用 `make test-rv INIT=sh RV_SMP=2 LOG=INFO` 观察交互环境。[日志级别](../os/src/logging.rs) 在构建时选择，套件目标固定使用 `LOG=OFF`。性能复测前撤掉热路径的临时打印，直接调用 `println!` 不受日志级别过滤。
 
-需要停在启动阶段时，可以在两个终端分别运行 `make debug-rv INIT=sh RV_SMP=2 RV_MEM=2G` 和 `make gdb-rv`。前者用 `-S` 等待 GDB，连接后可执行 `break rust_main`、`continue`。**当前 `debug-la` 直接使用 `sdcard-la.img`，没有 `-snapshot`**。需要保护原始镜像时使用带快照的 `test-la` 或套件目标。若要用 LoongArch GDB，先给实际 QEMU 命令补上快照选项或指定磁盘副本。
+需要停在启动阶段时，可以在两个终端分别运行 `make debug-rv INIT=sh RV_SMP=2 RV_MEM=2G` 和 `make gdb-rv`。前者用 `-S` 等待 GDB，连接后可执行 `break rust_main`、`continue`。`debug-rv` 和 `debug-la` 均使用 QEMU 快照，调试时的写入不会保留在比赛盘中。
 
 ## 赛前回归
 
@@ -332,7 +332,7 @@ make suites-la SUITES=iperf,netperf SUITE_LIBC=glibc SUITE_SMP=2
 ### 提交前检查
 
 - **入口与产物**　核对当届评测要求、PID 1 调用路径和脚本是否存在。用目标配置重新构建根目录的 `kernel-rv`、`kernel-la`，确认提交运行的是刚构建的文件。当前默认入口没有遍历初赛 12 套脚本。
-- **配置差异**　套件默认双核、2 GiB、日志关闭。根目录 `test-rv` 当前固定 16 GiB，`test-la` 固定读取 `sdcard-la.img`。评测条件不同就按实际参数复测，尤其检查单核、低内存和超时。
+- **配置差异**　套件默认双核、2 GiB、日志关闭。根目录 `test-rv` 当前固定 16 GiB，`test-la` 由 `LA_IMAGE` 指定磁盘。评测条件不同就按实际参数复测，尤其检查单核、低内存和超时。
 - **兼容分支**　[脚本执行例外](../os/src/process/task/exec/script.rs)、[Basic 内存挂载](../os/src/fs/namespace.rs) 和 [UnixBench 替代输入](../os/src/fs/rootfs/compat.rs) 都依赖特定镜像。赛前逐项核对比赛规则和新镜像，单独记录兼容结果。内存挂载没有验证 VFAT，替代输入的吞吐量不能作标准成绩。
 - **回归证据**　保留修复前失败用例、修复后最小回归和双架构结果。将功能失败、环境缺失、超时、跳过和性能波动分开。详细命令见[测试说明](image-suites.md)，旧镜像数据见[测试记录](image-suites-results.md)。
 

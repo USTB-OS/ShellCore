@@ -4,7 +4,11 @@ export RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup
 MODE ?= release
 LOG ?= OFF
 RV_SMP ?= 8
-RV_IMAGE ?= sdcard-rv.img
+# Prefer managed disks and retain compatibility with root-level raw files.
+image_path = $(or $(firstword $(wildcard images/sdcard-$(1).img sdcard-$(1).img)),images/sdcard-$(1).img)
+RV_IMAGE ?= $(call image_path,rv)
+LA_IMAGE ?= $(call image_path,la)
+IMAGE_ARCH ?= both
 RV_MEM ?= 16G
 LA_SMP ?= 12
 LA_MEM ?= 16G
@@ -17,7 +21,7 @@ BOARD ?= virt
 RV_ELF ?= os/target/riscv64gc-unknown-none-elf/$(MODE)/os
 LA_ELF ?= os/target/loongarch64-unknown-none/$(MODE)/os
 TFTP_ROOT ?= /srv/tftp
-SATA_IMAGE ?= sdcard-la.img
+SATA_IMAGE ?= $(LA_IMAGE)
 SERIAL_PORT ?=
 SERIAL_BAUD ?= 115200
 BOARD_IP ?= 192.168.1.20
@@ -122,7 +126,7 @@ test-la: build-user-la copy-user-la build-la copy-la
 	-kernel kernel-la \
 	-m $(LA_MEM) -nographic \
 	-smp $(LA_SMP) \
-	-drive file=sdcard-la.img,if=none,format=raw,id=x0 \
+	-drive file=$(LA_IMAGE),if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0 \
 	-snapshot \
 	-no-reboot \
@@ -142,7 +146,7 @@ test-la-2k1000: build-user-la copy-user-la build-la copy-la
 	-m 16G -nographic \
 	-smp $(LA_SMP) \
 	-snapshot \
-	-drive file=sdcard-la.img,if=none,format=raw,id=x0 \
+	-drive file=$(LA_IMAGE),if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0 \
 	-no-reboot \
 	-device virtio-net-pci,netdev=net0 \
@@ -176,7 +180,7 @@ debug-la: build-user-la copy-user-la build-la copy-la
 	-kernel kernel-la \
 	-m $(LA_MEM) -nographic \
 	-smp $(LA_SMP) \
-	-drive file=sdcard-la.img,if=none,format=raw,id=x0 \
+	-snapshot -drive file=$(LA_IMAGE),if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0 \
 	-no-reboot \
 	-device virtio-net-pci,netdev=net0 \
@@ -238,7 +242,6 @@ sata-verify:
 		--verify-timeout "$(SATA_VERIFY_TIMEOUT)" --verify-only
 
 # Discover and run OS competition suites in isolated QEMU snapshots.
-LA_IMAGE ?= sdcard-la.img
 SUITES ?= standard
 SUITE_TIMEOUT ?= 600
 SUITE_LIBC ?= both
@@ -354,3 +357,17 @@ $(test-program-targets): test_mode = $(word 2,$(subst -, ,$@))
 $(test-program-targets):
 	python3 scripts/run_tests.py $(test_arch) $(test_mode) --base "$(test_base)" --la-efi "$(LA_EFI)" \
 		--timeout "$(SUITE_TIMEOUT)" --mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"
+
+.PHONY: ci-test ci-list
+ci-test ci-list:
+	@RV_IMAGE="$(RV_IMAGE)" LA_IMAGE="$(LA_IMAGE)" python3 scripts/ci_suites.py \
+		$(if $(filter ci-list,$@),--list) $(if $(CI_ARCH),--arch "$(CI_ARCH)") \
+		$(if $(CI_LIBC),--libc "$(CI_LIBC)") --timeout "$(SUITE_TIMEOUT)" \
+		--mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"
+
+.PHONY: download-images verify-images release-images
+download-images verify-images:
+	@RV_IMAGE="$(RV_IMAGE)" LA_IMAGE="$(LA_IMAGE)" sh images/download.sh $(patsubst %-images,%,$@) "$(IMAGE_ARCH)"
+
+release-images:
+	@sh images/download.sh release both

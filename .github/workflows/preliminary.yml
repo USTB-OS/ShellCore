@@ -1,0 +1,38 @@
+name: Preliminary suites
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  contest:
+    name: ShellCore / ${{ matrix.arch }} / ${{ matrix.libc }}
+    runs-on: ubuntu-latest
+    container: rust:1-slim-trixie
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [rv, la]
+        libc: [musl, glibc]
+    env:
+      CI_ARCH: ${{ matrix.arch }}
+      CI_LIBC: ${{ matrix.libc }}
+      CI_INSTALL_DEPS: "1"
+      RV_IMAGE_URL: ${{ vars.RV_IMAGE_URL }}
+      LA_IMAGE_URL: ${{ vars.LA_IMAGE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: images/sdcard-${{ matrix.arch }}.img.xz
+          key: preliminary-${{ matrix.arch }}-${{ hashFiles('images/VERSION', 'images/SHA256SUMS') }}
+      - run: sh scripts/ci_preliminary.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preliminary-${{ matrix.arch }}-${{ matrix.libc }}
+          path: target/ci/
+          if-no-files-found: ignore
+          retention-days: 14

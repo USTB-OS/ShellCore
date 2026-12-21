@@ -5,8 +5,38 @@ stages:
   - test
 
 test-code-job:
+  rules:
+    - if: '$CI_COMMIT_REF_NAME =~ /ch[0-9]/'
   stage: test
   script:
     - git clone https://token:${rCoreCheckToken}@git.tsinghua.edu.cn/os-lab/2025S/ta/rcore-tutorial-checker-2025S.git ci-user
     - git clone https://token:${rCoreTestToken}@git.tsinghua.edu.cn/os-lab/2025S/public/rcore-tutorial-test-2025S.git ci-user/user
     - cd ci-user && make test CHAPTER=`echo $CI_COMMIT_REF_NAME | grep -oP 'ch\K[0-9]'` passwd=$BASE_TEST_TOKEN OFFLINE=1
+
+preliminary:
+  image: rust:1-slim-trixie
+  stage: test
+  timeout: 3h
+  variables:
+    CI_INSTALL_DEPS: "1"
+  parallel:
+    matrix:
+      - CI_ARCH: [rv, la]
+        CI_LIBC: [musl, glibc]
+  cache:
+    key:
+      prefix: "preliminary-$CI_ARCH"
+      files:
+        - images/VERSION
+        - images/SHA256SUMS
+    paths:
+      - images/sdcard-${CI_ARCH}.img.xz
+  script:
+    - sh scripts/ci_preliminary.sh
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - target/ci/
+    reports:
+      junit: target/ci/*/junit.xml

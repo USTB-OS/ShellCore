@@ -4,7 +4,11 @@ export RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup
 MODE ?= release
 LOG ?= OFF
 RV_SMP ?= 8
-RV_IMAGE ?= sdcard-rv.img
+# Prefer managed disks and retain compatibility with root-level raw files.
+image_path = $(or $(firstword $(wildcard images/sdcard-$(1).img sdcard-$(1).img)),images/sdcard-$(1).img)
+RV_IMAGE ?= $(call image_path,rv)
+LA_IMAGE ?= $(call image_path,la)
+IMAGE_ARCH ?= both
 RV_MEM ?= 16G
 LA_SMP ?= 12
 LA_MEM ?= 16G
@@ -17,7 +21,7 @@ BOARD ?= virt
 RV_ELF ?= os/target/riscv64gc-unknown-none-elf/$(MODE)/os
 LA_ELF ?= os/target/loongarch64-unknown-none/$(MODE)/os
 TFTP_ROOT ?= /srv/tftp
-SATA_IMAGE ?= sdcard-la.img
+SATA_IMAGE ?= $(LA_IMAGE)
 SERIAL_PORT ?=
 SERIAL_BAUD ?= 115200
 BOARD_IP ?= 192.168.1.20
@@ -122,7 +126,7 @@ test-la: build-user-la copy-user-la build-la copy-la
 	-kernel kernel-la \
 	-m $(LA_MEM) -nographic \
 	-smp $(LA_SMP) \
-	-drive file=sdcard-la.img,if=none,format=raw,id=x0 \
+	-drive file=$(LA_IMAGE),if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0 \
 	-snapshot \
 	-no-reboot \
@@ -142,7 +146,7 @@ test-la-2k1000: build-user-la copy-user-la build-la copy-la
 	-m 16G -nographic \
 	-smp $(LA_SMP) \
 	-snapshot \
-	-drive file=sdcard-la.img,if=none,format=raw,id=x0 \
+	-drive file=$(LA_IMAGE),if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0 \
 	-no-reboot \
 	-device virtio-net-pci,netdev=net0 \
@@ -176,7 +180,7 @@ debug-la: build-user-la copy-user-la build-la copy-la
 	-kernel kernel-la \
 	-m $(LA_MEM) -nographic \
 	-smp $(LA_SMP) \
-	-drive file=sdcard-la.img,if=none,format=raw,id=x0 \
+	-snapshot -drive file=$(LA_IMAGE),if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0 \
 	-no-reboot \
 	-device virtio-net-pci,netdev=net0 \
@@ -238,7 +242,6 @@ sata-verify:
 		--verify-timeout "$(SATA_VERIFY_TIMEOUT)" --verify-only
 
 # Discover and run OS competition suites in isolated QEMU snapshots.
-LA_IMAGE ?= sdcard-la.img
 SUITES ?= standard
 SUITE_TIMEOUT ?= 600
 SUITE_LIBC ?= both
@@ -248,7 +251,10 @@ SUITE_INIT = sh
 
 .PHONY: suites-rv suites-la list-suites-rv list-suites-la suite-kernel-rv suite-kernel-la
 suite-kernel-rv:
-	cd user && cargo build --release --target riscv64gc-unknown-none-elf --bin initproc_$(SUITE_INIT)
+ifneq ($(filter mmbench waitbench,$(SUITE_INIT)),)
+	$(MAKE) test-build-rv CASE=benchmarks/$(SUITE_INIT) LIBC=static LINK=static
+endif
+	cd user && cargo build $(if $(filter mmbench waitbench,$(SUITE_INIT)),--features $(SUITE_INIT)) --release --target riscv64gc-unknown-none-elf --bin initproc_$(SUITE_INIT)
 	cp user/target/riscv64gc-unknown-none-elf/release/initproc_$(SUITE_INIT) os/src/arch/riscv/
 	$(MAKE) -C os kernel BOARD=virt MODE=release LOG=OFF INIT=$(SUITE_INIT)
 
@@ -269,3 +275,99 @@ regression-rv regression-la:
 	$(MAKE) suite-kernel-$(lastword $(subst -, ,$@)) SUITE_INIT=mmtest
 	python3 scripts/image_suites.py $(if $(filter %-rv,$@),rv "$(RV_IMAGE)",la "$(LA_IMAGE)") \
 		--regression --timeout "$(SUITE_TIMEOUT)" --mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"
+
+# Linux reference kernels, kept separate from the competition build.
+LINUX_JOBS ?= $(shell nproc)
+LINUX_MEM ?= $(SUITE_MEM)
+LINUX_SMP ?= $(SUITE_SMP)
+LA_EFI ?= /usr/share/qemu-efi-loongarch64/QEMU_EFI.fd
+linux_out = $(CURDIR)/build/linux/$(linux_platform)
+linux_make = $(MAKE) -C linux O=$(linux_out) ARCH=$(linux_arch) CROSS_COMPILE=$(linux_prefix)-linux-gnu-
+
+.PHONY: linux-rv linux-la run-linux-rv run-linux-la
+linux-rv: linux_platform = rv
+linux-rv: linux_arch = riscv
+linux-rv: linux_prefix = riscv64
+linux-rv: linux_target = Image
+linux-la: linux_platform = la
+linux-la: linux_arch = loongarch
+linux-la: linux_prefix = loongarch64
+linux-la: linux_target = vmlinux.efi
+linux-rv linux-la:
+	@test -f linux/Makefile || { echo 'Run git submodule update --init --depth 1 linux'; exit 1; }
+	$(linux_make) KCONFIG_ALLCONFIG=$(CURDIR)/configs/linux/virt.config alldefconfig
+	$(linux_make) -j$(LINUX_JOBS) $(linux_target)
+
+linux_qemu = -machine virt -m $(LINUX_MEM) -smp $(LINUX_SMP) -nographic -nic none \
+	-no-reboot -snapshot -drive file="$(linux_disk)",if=none,format=raw,id=x0 \
+	-initrd build/linux/$(linux_platform)/initramfs.cpio -append "console=ttyS0,115200"
+
+run-linux-rv: linux_platform = rv
+run-linux-rv: linux_disk = $(RV_IMAGE)
+run-linux-rv: linux-rv
+	sh scripts/linux-initramfs.sh build/linux/rv "$(RV_IMAGE)"
+	qemu-system-riscv64 $(linux_qemu) -bios default \
+		-kernel build/linux/rv/arch/riscv/boot/Image \
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+
+run-linux-la: linux_platform = la
+run-linux-la: linux_disk = $(LA_IMAGE)
+run-linux-la: linux-la
+	sh scripts/linux-initramfs.sh build/linux/la "$(LA_IMAGE)"
+	qemu-system-loongarch64 $(linux_qemu) -bios "$(LA_EFI)" \
+		-kernel build/linux/la/arch/loongarch/boot/vmlinux.efi \
+		-device virtio-blk-pci,drive=x0
+
+LIBC ?= static
+export LIBC
+test_link = $(or $(LINK),$(if $(filter static,$(LIBC)),static,dynamic))
+test_variant = $(if $(filter static,$(test_link)),$(if $(filter musl,$(LIBC)),musl-static/),$(LIBC)/)
+test_base = tests/build/$(test_variant)$(test_arch)
+
+# Standalone Linux ABI test programs. No kernel or disk image required.
+.PHONY: test-list test-build-rv test-build-la
+test-list test-build-rv test-build-la: export TEST_CASE := $(CASE)
+test-list test-build-rv test-build-la:
+	@python3 tests/build.py $(patsubst test-build-%,%,$@)
+
+include tests/benchmarks/embedded.mk
+
+# One test disk per architecture, shared by both kernels.
+TEST_IMAGE_MB ?= 256
+.PHONY: test-image-rv test-image-la
+export TEST_BUSYBOX
+test-image-rv test-image-la:
+	@python3 tests/image.py $(if $(filter test-image-rv,$@),rv "$(RV_IMAGE)",la "$(LA_IMAGE)") --size "$(TEST_IMAGE_MB)"
+
+test-program-targets := test-run-rv test-run-la test-linux-rv test-linux-la test-both-rv test-both-la
+.PHONY: $(test-program-targets) test-initrd-rv test-initrd-la
+test-run-rv test-both-rv: suite-kernel-rv test-image-rv
+test-run-la test-both-la: suite-kernel-la test-image-la
+test-linux-rv test-both-rv: test-initrd-rv
+test-linux-la test-both-la: test-initrd-la
+
+test-initrd-rv: linux-rv test-image-rv
+test-initrd-la: linux-la test-image-la
+test-initrd-rv test-initrd-la: test_arch = $(lastword $(subst -, ,$@))
+test-initrd-rv test-initrd-la:
+	sh scripts/linux-initramfs.sh build/linux/$(test_arch) $(test_base)/tests.img $(test_base)/initramfs.cpio
+
+$(test-program-targets): test_arch = $(lastword $(subst -, ,$@))
+$(test-program-targets): test_mode = $(word 2,$(subst -, ,$@))
+$(test-program-targets):
+	python3 scripts/run_tests.py $(test_arch) $(test_mode) --base "$(test_base)" --la-efi "$(LA_EFI)" \
+		--timeout "$(SUITE_TIMEOUT)" --mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"
+
+.PHONY: ci-test ci-list
+ci-test ci-list:
+	@RV_IMAGE="$(RV_IMAGE)" LA_IMAGE="$(LA_IMAGE)" python3 scripts/ci_suites.py \
+		$(if $(filter ci-list,$@),--list) $(if $(CI_ARCH),--arch "$(CI_ARCH)") \
+		$(if $(CI_LIBC),--libc "$(CI_LIBC)") --timeout "$(SUITE_TIMEOUT)" \
+		--mem "$(SUITE_MEM)" --smp "$(SUITE_SMP)"
+
+.PHONY: download-images verify-images release-images
+download-images verify-images:
+	@RV_IMAGE="$(RV_IMAGE)" LA_IMAGE="$(LA_IMAGE)" sh images/download.sh $(patsubst %-images,%,$@) "$(IMAGE_ARCH)"
+
+release-images:
+	@sh images/download.sh release both

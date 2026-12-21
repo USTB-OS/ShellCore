@@ -30,6 +30,13 @@ ifeq ($(ARCH), loongarch64)
 	CARGO_BUILD := RUSTFLAGS="-Clink-arg=-Tsrc/linker-la.ld -Ctarget-feature=-ual" cargo build --target $(TARGET) $(MODE_ARG) -Z build-std=core,alloc,compiler_builtins -Z build-std-features=""
 else
 	CARGO_BUILD := cargo build --target $(TARGET) $(MODE_ARG)
+ifneq ($(filter mmbench waitbench,$(INIT)),)
+CARGO_BUILD += --features $(INIT)
+binary: embedded-benchmark
+.PHONY: embedded-benchmark
+embedded-benchmark:
+	$(MAKE) -C .. test-build-rv CASE=benchmarks/$(INIT) LIBC=static LINK=static
+endif
 endif
 
 BASE ?= 0

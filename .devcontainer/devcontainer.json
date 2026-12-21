@@ -5,7 +5,11 @@
         "context": ".."
     },
     "remoteUser": "vscode",
-    "postCreateCommand": "make -C benchmarks waitbench mmbench",
+    "containerEnv": {
+        "CARGO_NET_OFFLINE": "true",
+        "OFFLINE": "1"
+    },
+    "postCreateCommand": "make test-build-rv CASE=benchmarks/waitbench && make test-build-rv CASE=benchmarks/mmbench",
     "customizations": {
         "vscode": {
             "extensions": ["rust-lang.rust-analyzer"]

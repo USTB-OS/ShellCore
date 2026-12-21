@@ -1,0 +1,13 @@
+# 每行一个初赛组名。取消行首的 # 即启用该组的 rv/la × musl/glibc 测评。
+basic
+busybox
+lua
+# libctest
+libcbench
+# cyclictest
+# iperf
+# netperf
+# iozone
+# lmbench lmbench的脚本中有些问题，ci会出现问题，先不注释
+# unixbench
+# ltp

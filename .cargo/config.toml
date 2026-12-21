@@ -1,14 +1,14 @@
 [source.crates-io]
-replace-with = 'rsproxy-sparse'
+replace-with = "vendored-sources"
 
-[source.tuna]
-registry = "https://mirrors.tuna.tsinghua.edu.cn/git/crates.io-index.git"
+[source."git+https://github.com/rcore-os/riscv"]
+git = "https://github.com/rcore-os/riscv"
+replace-with = "vendored-sources"
 
-[source.rsproxy]
-registry = "https://rsproxy.cn/crates.io-index"
+[source."git+https://github.com/rcore-os/virtio-drivers?rev=4ee80e5"]
+git = "https://github.com/rcore-os/virtio-drivers"
+rev = "4ee80e5"
+replace-with = "vendored-sources"
 
-[source.rsproxy-sparse]
-registry = "sparse+https://rsproxy.cn/index/"
-
-[source.aliyun]
-registry = "sparse+https://mirrors.aliyun.com/crates.io-index/"
+[source.vendored-sources]
+directory = "os/vendor"

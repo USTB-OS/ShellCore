@@ -16,7 +16,7 @@ SCRIPT = re.compile(rb"FOUND /(musl|glibc)/([a-zA-Z0-9_+-]+)_testcode\.sh")
 STATUS = re.compile(rb"__SUITE_STATUS_([0-9]+)__")
 
 
-def qemu(args):
+def qemu(args, *, linux=False):
     rv = args.arch == "rv"
     target = "riscv64gc-unknown-none-elf" if rv else "loongarch64-unknown-none"
     command = (["qemu-system-riscv64", "-machine", "virt", "-bios", "default"]
@@ -25,8 +25,16 @@ def qemu(args):
              else "virtio-blk-pci,drive=disk")
     net = "virtio-net-device" if rv else "virtio-net-pci"
     image = str(args.image.resolve()).replace(",", ",,")
+    kernel = f"os/target/{target}/release/os"
+    if linux:
+        if not rv:
+            command += ["-bios", args.la_efi]
+        boot = "riscv/boot/Image" if rv else "loongarch/boot/vmlinux.efi"
+        kernel = f"build/linux/{args.arch}/arch/{boot}"
+        command += ["-initrd", str(args.image.with_name("initramfs.cpio")),
+                    "-append", "console=ttyS0,115200"]
     return command + [
-        "-kernel", f"os/target/{target}/release/os", "-m", args.mem,
+        "-kernel", kernel, "-m", args.mem,
         "-smp", str(args.smp), "-nographic", "-monitor", "none",
         "-snapshot", "-no-reboot", "-rtc", "base=utc",
         "-drive", f"file={image},if=none,format=raw,id=disk", "-device", block,
@@ -34,10 +42,10 @@ def qemu(args):
     ]
 
 
-def run(args, command, log):
+def run(args, command, log, *, linux=False):
     """Stream serial output to disk. Bound the memory used to detect markers."""
     with log.open("wb") as out, selectors.DefaultSelector() as sel:
-        proc = subprocess.Popen(qemu(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(qemu(args, linux=linux), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT)
         sel.register(proc.stdout, selectors.EVENT_READ)
 
@@ -62,7 +70,7 @@ def run(args, command, log):
             if command is None:
                 receive(re.compile(rb"MM_CLONE_REGRESSION pass"), args.timeout)
                 return 0
-            receive(re.compile(rb"# "), 60)
+            receive(re.compile(rb"/musl # " if linux else rb"# "), 60)
             # The guest echoes commands. Only the expanded numeric status matches.
             line = command + '; echo "__SUITE_STATUS_$?__"\n'
             for byte in line.encode("ascii"):

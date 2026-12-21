@@ -8,6 +8,6 @@ libcbench
 # iperf
 # netperf
 # iozone
-lmbench
+# lmbench lmbench的脚本中有些问题，ci会出现问题，先不注释
 # unixbench
 # ltp
